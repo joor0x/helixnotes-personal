@@ -201,9 +201,10 @@ See the [translation guide and example file](docs/translations/README.md) for pl
 ### Development
 
 ```bash
-pnpm install
-pnpm tauri dev
+./scripts/dev.sh
 ```
+
+Installs dependencies when needed and runs `pnpm fork:dev` (hot reload, upstream updater off).
 
 ### Verification
 

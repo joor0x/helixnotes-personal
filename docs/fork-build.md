@@ -48,10 +48,13 @@ See [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/) for other d
 ### Run in development
 
 ```bash
-pnpm fork:dev
+./scripts/dev.sh
 ```
 
-Starts Vite on `http://localhost:5173` and opens the app with hot reload.
+Starts Vite on `http://localhost:5173` and opens the app with hot reload. The script runs
+`pnpm install` first when `node_modules` is missing or older than `pnpm-lock.yaml`, then
+`pnpm fork:dev`; extra arguments go to `tauri dev`. The first run compiles the Rust side
+and takes a few minutes.
 
 ### Build packages
 
