@@ -1,0 +1,45 @@
+import { test, expect } from '@playwright/test';
+
+let errors: string[];
+test.beforeEach(async ({ page }) => { errors = []; page.on('pageerror', (error) => errors.push(error.message)); });
+test.afterEach(() => { expect(errors).toEqual([]); });
+
+const platforms = [
+	{ name: 'desktop', viewport: { width: 1100, height: 800 }, flags: null },
+	{ name: 'narrow pane', viewport: { width: 300, height: 800 }, flags: null },
+	{ name: 'Android', viewport: { width: 390, height: 800 }, flags: { mobile: true, android: true, ios: false } },
+	{ name: 'iOS', viewport: { width: 390, height: 800 }, flags: { mobile: true, android: false, ios: true } },
+];
+
+for (const platform of platforms) {
+	test(`agenda groups tasks by day on ${platform.name}`, async ({ page }, testInfo) => {
+		await page.setViewportSize(platform.viewport);
+		if (platform.flags) await page.addInitScript((flags) => Object.assign(window, { __HELIX_PLATFORM__: flags }), platform.flags);
+		await page.goto('/?fixture=tasks');
+
+		await expect(page.getByRole('button', { name: 'Agenda' })).toBeVisible();
+		await expect(page.getByRole('button', { name: 'Calendar' })).toHaveCount(platform.flags?.android ? 0 : 1);
+
+		const stats = page.locator('.ag-stat-num');
+		await expect(stats).toHaveText(['1', '2', '1']);
+
+		// Today holds the overdue tasks (oldest first) and then today's; later days follow in order.
+		const days = page.locator('.ag-day');
+		await expect(days).toHaveCount(4);
+		await expect(days.nth(0).locator('.ag-text')).toHaveText(['Renew passport', '08:00 Pack the backpack', 'Water the plants']);
+		await expect(days.nth(1).locator('.ag-text')).toHaveText(['Call the dentist']);
+		await expect(days.nth(2).locator('.ag-text')).toHaveText(['Book the trip']);
+		await expect(days.nth(3).locator('.ag-text')).toHaveText(['Someday maybe']);
+		await expect(days.nth(0).locator('.ag-due').first()).toHaveText('18 days ago');
+		await expect(days.nth(1).locator('.ag-due')).toHaveText('in 2 days');
+
+		// Nothing may spill out of the pane sideways at any width.
+		const overflow = await page.evaluate(() => { const pane = document.querySelector('.agenda-pane')!; return pane.scrollWidth - pane.clientWidth; });
+		expect(overflow).toBeLessThanOrEqual(0);
+		await page.screenshot({ path: testInfo.outputPath(`agenda-${platform.name.replace(' ', '-')}.png`) });
+
+		await days.nth(0).getByRole('button', { name: 'Toggle done' }).first().click();
+		expect(await page.evaluate(() => (window as any).tasksAgendaFixture.toggled())).toEqual(['Renew passport']);
+		await expect(stats).toHaveText(['1', '1', '1']);
+	});
+}

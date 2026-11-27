@@ -12,6 +12,7 @@
 	import TimeSelect from './TimeSelect.svelte';
 	import DateSelect from './DateSelect.svelte';
 	import { REPEAT_PRESETS, repeatLabel, repeatLabelsFrom } from '$lib/utils/task-recurrence';
+	import { buildAgenda, daysBetween } from '$lib/utils/task-agenda';
 	import { matchesTaskDueFilter, formatLocalTime, taskDueKey, isTaskOverdue, matchesTaskTag, collectTaskTags, composeDue, type TaskDueFilter } from '$lib/utils/task-filter';
 
 	let { onOpenTask = (_t: TaskItem) => {}, onToggleTask = async (_t: TaskItem) => {}, onSetTaskPriority = async (_t: TaskItem, _p: string | null) => {}, onSetTaskDue = async (_t: TaskItem, _d: string | null) => {}, onSetTaskRemind = async (_t: TaskItem, _r: string | null) => {}, onSetTaskRepeat = async (_t: TaskItem, _r: string | null) => {} }: {
@@ -244,8 +245,8 @@
 	}
 
 	// ── Calendar ──
-	// Layout persists per-vault (tasksLayout store -> VaultState). Android is always List.
-	const viewLayout = $derived(isAndroid ? 'list' : $tasksLayout);
+	// Layout persists per-vault (tasksLayout store -> VaultState). Android has no calendar.
+	const viewLayout = $derived(isAndroid && $tasksLayout === 'calendar' ? 'list' : $tasksLayout);
 	const calNow = new Date();
 	let calMonth = $state(calNow.getMonth());
 	let calYear = $state(calNow.getFullYear());
@@ -311,6 +312,28 @@
 		return new Date(y, mo - 1, d).toLocaleDateString($locale, { weekday: 'short', month: 'short', day: 'numeric' });
 	}
 
+	// ── Agenda ──
+	// Tasks grouped by day: overdue ones under today, then each later day, then the undated.
+	const agenda = $derived(buildAgenda(matchingTasks, today, nowTime));
+	const agendaTodo = $derived(agenda.today.filter((t) => !t.completed).length);
+	const agendaUnplanned = $derived(agenda.unplanned.filter((t) => !t.completed).length);
+	const relativeDays = $derived(new Intl.RelativeTimeFormat($locale, { numeric: 'auto' }));
+	let agendaPane = $state<HTMLElement | null>(null);
+
+	function agendaDayTitle(date: string): string {
+		const [y, mo, d] = date.split('-').map(Number);
+		const sameYear = date.slice(0, 4) === today.slice(0, 4);
+		return new Date(y, mo - 1, d).toLocaleDateString($locale, { weekday: 'long', day: 'numeric', month: 'long', ...(sameYear ? {} : { year: 'numeric' }) });
+	}
+
+	function relativeDue(t: TaskItem): string {
+		return t.due ? relativeDays.format(daysBetween(today, t.due), 'day') : $ui("ui.set_due_date");
+	}
+
+	function scrollAgendaTo(section: string) {
+		agendaPane?.querySelector(`[data-agenda="${section}"]`)?.scrollIntoView({ block: 'start', behavior: 'smooth' });
+	}
+
 	// Drag a task (from the agenda or "No due date") onto a day to (re)schedule it.
 	let draggedTask = $state<TaskItem | null>(null);
 	let dragOverDate = $state<string | null>(null);
@@ -343,12 +366,13 @@
 				{#each allTags as tag (tag)}<option value={tag}>#{tag}</option>{/each}
 			</select>
 		{/if}
-		{#if !isAndroid}
-			<div class="tasks-layout">
-				<button class="tasks-ctl" class:active={viewLayout === 'list'} onclick={() => ($tasksLayout = 'list')} title={$ui("ui.list_view")}>{$ui("ui.list")}</button>
+		<div class="tasks-layout">
+			<button class="tasks-ctl" class:active={viewLayout === 'list'} onclick={() => ($tasksLayout = 'list')} title={$ui("ui.list_view")}>{$ui("ui.list")}</button>
+			<button class="tasks-ctl" class:active={viewLayout === 'agenda'} onclick={() => ($tasksLayout = 'agenda')} title={$ui("tasks.agendaView")}>{$ui("tasks.agenda")}</button>
+			{#if !isAndroid}
 				<button class="tasks-ctl" class:active={viewLayout === 'calendar'} onclick={() => ($tasksLayout = 'calendar')} title={$ui("ui.calendar_view")}>{$ui("ui.calendar")}</button>
-			</div>
-		{/if}
+			{/if}
+		</div>
 		{#if viewLayout === 'list'}
 			<div class="tasks-sort">
 				{#each [['due', 'Due'], ['priority', 'Priority'], ['note', 'Note']] as [v, label]}
@@ -357,6 +381,56 @@
 			</div>
 		{/if}
 	</div>
+
+	{#snippet dueMenu(t: TaskItem)}
+		{#if dueMenuFor === rowKey(t)}
+			<!-- svelte-ignore a11y_click_events_have_key_events -->
+			<!-- svelte-ignore a11y_no_static_element_interactions -->
+			<div class="due-menu" onclick={(e) => e.stopPropagation()}>
+				<DateSelect class="due-input-time" autofocus label={$ui("ui.set_due_date")} bind:value={dueDraft.date} />
+				<TimeSelect class="due-input-time" allowEmpty label={$ui("tasks.dueTime")} title={$ui("tasks.dueTimeHint")} bind:value={dueDraft.time} />
+				<div class="due-actions">
+					<button class="prio-opt" disabled={!dueDraft.date} onclick={() => chooseDue(t, composeDue(dueDraft.date, dueDraft.time))}>{$ui("tasks.save")}</button>
+					{#if t.due}<button class="prio-opt prio-clear" onclick={() => chooseDue(t, null)}>{$ui("ui.clear")}</button>{/if}
+				</div>
+			</div>
+		{/if}
+	{/snippet}
+
+	{#snippet agendaRow(t: TaskItem)}
+		{@const late = dueClass(t) === 'overdue'}
+		<div class="ag-row" class:done={t.completed} class:late>
+			<div class="ag-rail">
+				<button class="ag-check" class:checked={t.completed} onclick={() => toggle(t)} title={t.completed ? $ui("ui.mark_not_done") : $ui("ui.mark_done")} aria-label={$ui("ui.toggle_done")}>{#if late}!{/if}</button>
+				<span class="ag-line" aria-hidden="true"></span>
+			</div>
+			<!-- svelte-ignore a11y_no_static_element_interactions -->
+			<!-- svelte-ignore a11y_click_events_have_key_events -->
+			<div class="ag-main" onclick={() => onOpenTask(t)}>
+				<div class="ag-text">{t.due_time ? `${t.due_time} ` : ''}{t.text}</div>
+				<div class="ag-meta">
+					<span class="task-due-wrap">
+						<button class="ag-chip ag-due" title={t.due ? dueLabel(t) : $ui("ui.set_due_date")} aria-label={$ui("ui.set_due_date")} onclick={(e) => { e.stopPropagation(); openDueMenu(t); }}>
+							<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="18" rx="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg>
+							<span>{relativeDue(t)}</span>
+						</button>
+						{@render dueMenu(t)}
+					</span>
+					<span class="ag-chip ag-note">
+						<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>
+						<span>{t.note_title}</span>
+					</span>
+					{#if t.priority}<span class="ag-chip ag-prio prio-text-{t.priority}">{t.priority === 'high' ? $ui("ui.high") : t.priority === 'med' ? $ui("ui.med") : $ui("ui.low")}</span>{/if}
+					{#if t.repeat}<span class="ag-chip" title={$ui("tasks.repeatTitle", { rule: repeatLabel(t.repeat, repeatLabels) })}>↻ {repeatLabel(t.repeat, repeatLabels)}</span>{/if}
+					{#if t.remind}<span class="ag-chip" title={$ui("tasks.reminderAt", { time: t.remind.replace('T', ' ') })}>
+						<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>
+						<span>{remindLabel(t)}</span>
+					</span>{/if}
+					{#each t.tags ?? [] as tag (tag)}<span class="ag-chip">#{tag}</span>{/each}
+				</div>
+			</div>
+		</div>
+	{/snippet}
 
 	{#snippet taskRow(t: TaskItem, dragMode: boolean)}
 		<!-- svelte-ignore a11y_no_static_element_interactions -->
@@ -399,18 +473,7 @@
 							aria-label={$ui("ui.set_due_date")}
 							onclick={(e) => { e.stopPropagation(); openDueMenu(t); }}
 						>{dueLabel(t)}</button>
-						{#if dueMenuFor === rowKey(t)}
-							<!-- svelte-ignore a11y_click_events_have_key_events -->
-							<!-- svelte-ignore a11y_no_static_element_interactions -->
-							<div class="due-menu" onclick={(e) => e.stopPropagation()}>
-								<DateSelect class="due-input-time" autofocus label={$ui("ui.set_due_date")} bind:value={dueDraft.date} />
-								<TimeSelect class="due-input-time" allowEmpty label={$ui("tasks.dueTime")} title={$ui("tasks.dueTimeHint")} bind:value={dueDraft.time} />
-								<div class="due-actions">
-									<button class="prio-opt" disabled={!dueDraft.date} onclick={() => chooseDue(t, composeDue(dueDraft.date, dueDraft.time))}>{$ui("tasks.save")}</button>
-									{#if t.due}<button class="prio-opt prio-clear" onclick={() => chooseDue(t, null)}>{$ui("ui.clear")}</button>{/if}
-								</div>
-							</div>
-						{/if}
+						{@render dueMenu(t)}
 					</span>
 					<span class="task-due-wrap">
 						<button
@@ -519,6 +582,45 @@
 					</div>
 				{/if}
 			</div>
+		</div>
+	{:else if viewLayout === 'agenda'}
+		<div class="agenda-pane" bind:this={agendaPane}>
+			<section class="ag-day ag-today" data-agenda="today">
+				<h3 class="ag-date">{agendaDayTitle(today)}</h3>
+				<div class="ag-title">{$ui("ui.today")}</div>
+				<div class="ag-stats">
+					<button class="ag-stat" onclick={() => scrollAgendaTo('today')}>
+						<span class="ag-stat-num">{agendaTodo}</span>
+						<span class="ag-stat-label">{$ui("tasks.agenda.todo")}</span>
+					</button>
+					<button class="ag-stat" class:alert={agenda.overdue.length > 0} onclick={() => scrollAgendaTo('today')}>
+						<span class="ag-stat-num">{agenda.overdue.length}</span>
+						<span class="ag-stat-label">{$ui("ui.overdue")}</span>
+					</button>
+					<button class="ag-stat" onclick={() => scrollAgendaTo('unplanned')}>
+						<span class="ag-stat-num">{agendaUnplanned}</span>
+						<span class="ag-stat-label">{$ui("tasks.agenda.unplanned")}</span>
+					</button>
+				</div>
+				{#if agenda.overdue.length === 0 && agenda.today.length === 0}
+					<div class="tasks-empty-sm">{$ui("ui.nothing_due")}</div>
+				{:else}
+					{#each agenda.overdue as t (rowKey(t))}{@render agendaRow(t)}{/each}
+					{#each agenda.today as t (rowKey(t))}{@render agendaRow(t)}{/each}
+				{/if}
+			</section>
+			{#each agenda.upcoming as day (day.date)}
+				<section class="ag-day">
+					<h3 class="ag-date">{agendaDayTitle(day.date)}</h3>
+					{#each day.tasks as t (rowKey(t))}{@render agendaRow(t)}{/each}
+				</section>
+			{/each}
+			{#if agenda.unplanned.length}
+				<section class="ag-day" data-agenda="unplanned">
+					<h3 class="ag-date">{$ui("ui.no_due_date", { value0: agenda.unplanned.length })}</h3>
+					{#each agenda.unplanned as t (rowKey(t))}{@render agendaRow(t)}{/each}
+				</section>
+			{/if}
 		</div>
 	{:else if filtered.length === 0}
 		<div class="tasks-empty">
@@ -942,4 +1044,166 @@
 		font-size: 12px;
 		color: var(--text-tertiary);
 	}
+
+	/* Agenda: one column that reads the same in a narrow pane, a wide window and on a phone. */
+	.agenda-pane {
+		flex: 1;
+		overflow-y: auto;
+		padding: 4px 14px 24px;
+	}
+	.ag-day {
+		max-width: 720px;
+		margin: 0 auto;
+		padding: 14px 0 6px;
+		scroll-margin-top: 4px;
+	}
+	.ag-day + .ag-day { border-top: 1px solid var(--border-color); }
+	.ag-date {
+		margin: 0 0 8px;
+		font-size: 13px;
+		font-weight: 700;
+		color: var(--text-primary);
+	}
+	.ag-date::first-letter { text-transform: uppercase; }
+	.ag-title {
+		text-align: center;
+		font-size: 20px;
+		font-weight: 700;
+		color: var(--text-primary);
+		margin: 6px 0 12px;
+	}
+	.ag-stats {
+		display: grid;
+		grid-template-columns: repeat(3, minmax(0, 1fr));
+		gap: 8px;
+		max-width: 480px;
+		margin: 0 auto 14px;
+	}
+	.ag-stat {
+		display: flex;
+		flex-direction: column;
+		align-items: center;
+		gap: 2px;
+		min-width: 0;
+		padding: 8px 4px;
+		border: 1px solid var(--border-color);
+		border-radius: 8px;
+		background: var(--bg-secondary);
+		color: var(--text-primary);
+		font-family: inherit;
+		cursor: pointer;
+	}
+	.ag-stat:hover { background: var(--bg-hover); }
+	.ag-stat-num { font-size: 16px; font-weight: 600; line-height: 1.2; }
+	.ag-stat-label {
+		max-width: 100%;
+		font-size: 11px;
+		color: var(--text-secondary);
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+	}
+	.ag-stat.alert .ag-stat-num { color: #ef4444; }
+	.ag-row {
+		display: flex;
+		gap: 10px;
+		padding: 0 2px;
+	}
+	.ag-rail {
+		display: flex;
+		flex-direction: column;
+		align-items: center;
+		flex-shrink: 0;
+		padding-top: 3px;
+	}
+	.ag-check {
+		position: relative;
+		width: 16px;
+		height: 16px;
+		padding: 0;
+		border: 1.5px solid var(--text-tertiary);
+		border-radius: 50%;
+		background: transparent;
+		color: #ef4444;
+		font-size: 10px;
+		font-weight: 700;
+		line-height: 1;
+		cursor: pointer;
+		flex-shrink: 0;
+	}
+	.ag-check:hover { border-color: var(--accent); }
+	.ag-row.late .ag-check { border-color: #ef4444; }
+	.ag-check.checked { background: var(--accent); border-color: var(--accent); }
+	.ag-check.checked::after {
+		content: '';
+		position: absolute;
+		left: 4.5px;
+		top: 1.5px;
+		width: 4px;
+		height: 8px;
+		border: solid #fff;
+		border-width: 0 2px 2px 0;
+		transform: rotate(45deg);
+	}
+	.ag-line {
+		flex: 1;
+		width: 1px;
+		min-height: 10px;
+		margin: 3px 0;
+		background: var(--border-color);
+	}
+	.ag-main {
+		flex: 1;
+		min-width: 0;
+		padding-bottom: 10px;
+		cursor: pointer;
+	}
+	.ag-text {
+		font-size: 14px;
+		line-height: 1.4;
+		color: var(--text-primary);
+		overflow-wrap: anywhere;
+	}
+	.ag-row.done .ag-text { text-decoration: line-through; color: var(--text-tertiary); }
+	.ag-meta {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		gap: 2px 10px;
+		margin-top: 2px;
+	}
+	.ag-chip {
+		display: inline-flex;
+		align-items: center;
+		gap: 3px;
+		min-width: 0;
+		max-width: 100%;
+		padding: 0;
+		border: none;
+		background: transparent;
+		color: var(--text-tertiary);
+		font-family: inherit;
+		font-size: 11px;
+		line-height: 1.6;
+	}
+	.ag-chip svg { flex-shrink: 0; }
+	.ag-chip span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+	.ag-due { cursor: pointer; }
+	.ag-due:hover { color: var(--text-primary); }
+	.ag-row.late .ag-due { color: #ef4444; }
+	.ag-note { color: var(--accent); }
+	.prio-text-high { color: #ef4444; font-weight: 600; }
+	.prio-text-med { color: #f59e0b; font-weight: 600; }
+	.prio-text-low { color: #64748b; font-weight: 600; }
+	.tasks-view.mobile .agenda-pane { padding: 4px 16px 32px; }
+	.tasks-view.mobile .ag-text { font-size: 15px; }
+	.tasks-view.mobile .ag-chip { font-size: 12px; }
+	.tasks-view.mobile .ag-main { padding-bottom: 14px; }
+	/* Same idea as the list: a thumb-sized tap area around the small circle. */
+	.tasks-view.mobile .ag-check::before {
+		content: '';
+		position: absolute;
+		inset: -14px -8px -14px -14px;
+	}
+	.tasks-view.mobile .ag-due { min-height: 28px; }
 </style>

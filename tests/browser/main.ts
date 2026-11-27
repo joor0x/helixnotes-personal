@@ -2,7 +2,7 @@ import { mount } from 'svelte';
 import LivePreviewHarness from './LivePreviewHarness.svelte';
 
 const fixture = new URLSearchParams(location.search).get('fixture');
-if (fixture === 'vault' || fixture === 'preference' || fixture === 'mcp' || fixture === 'mcp-editor') {
+if (fixture === 'vault' || fixture === 'preference' || fixture === 'mcp' || fixture === 'mcp-editor' || fixture === 'tasks') {
 	Object.assign(window, {
 		__TAURI_INTERNALS__: { metadata: { currentWindow: { label: 'main' }, currentWebview: { label: 'main' } },
 			transformCallback: () => 1, unregisterCallback: () => {}, invoke: async () => undefined },
@@ -11,6 +11,9 @@ if (fixture === 'vault' || fixture === 'preference' || fixture === 'mcp' || fixt
 	if (fixture === 'vault') {
 		const { default: VaultSwitchHarness } = await import('./VaultSwitchHarness.svelte');
 		mount(VaultSwitchHarness, { target: document.getElementById('app')! });
+	} else if (fixture === 'tasks') {
+		const { default: TasksAgendaHarness } = await import('./TasksAgendaHarness.svelte');
+		mount(TasksAgendaHarness, { target: document.getElementById('app')! });
 	} else if (fixture === 'mcp') {
 		const { default: McpSettingsHarness } = await import('./McpSettingsHarness.svelte');
 		mount(McpSettingsHarness, { target: document.getElementById('app')! });
