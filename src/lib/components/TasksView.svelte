@@ -2,9 +2,9 @@
 	import { t as ui, label as uiLabel, locale } from '$lib/i18n';
 	import { onMount } from 'svelte';
 	import { listen } from '@tauri-apps/api/event';
-	import { getTasks } from '$lib/api';
+	import { getTasks, setTasksInbox } from '$lib/api';
 	import { debounce } from '$lib/utils/debounce';
-	import { tasksLayout, tasksHideCompleted, tasksOnlyFlagged, tasksSort, appConfig } from '$lib/stores/app';
+	import { tasksLayout, tasksHideCompleted, tasksOnlyFlagged, tasksSort, appConfig, activeVaultConfig } from '$lib/stores/app';
 	import { isAndroid, isMobile } from '$lib/platform';
 	import type { TaskItem, FileEvent } from '$lib/types';
 	import { isCurrentVaultEvent } from '$lib/utils/note-list-updates';
@@ -13,15 +13,18 @@
 	import DateSelect from './DateSelect.svelte';
 	import { REPEAT_PRESETS, repeatLabel, repeatLabelsFrom } from '$lib/utils/task-recurrence';
 	import { buildAgenda, daysBetween } from '$lib/utils/task-agenda';
+	import { parseQuickTask } from '$lib/utils/task-quick-add';
 	import { matchesTaskDueFilter, formatLocalTime, taskDueKey, isTaskOverdue, matchesTaskTag, collectTaskTags, composeDue, type TaskDueFilter } from '$lib/utils/task-filter';
 
-	let { onOpenTask = (_t: TaskItem) => {}, onToggleTask = async (_t: TaskItem) => {}, onSetTaskPriority = async (_t: TaskItem, _p: string | null) => {}, onSetTaskDue = async (_t: TaskItem, _d: string | null) => {}, onSetTaskRemind = async (_t: TaskItem, _r: string | null) => {}, onSetTaskRepeat = async (_t: TaskItem, _r: string | null) => {} }: {
+	let { onOpenTask = (_t: TaskItem) => {}, onToggleTask = async (_t: TaskItem) => {}, onSetTaskPriority = async (_t: TaskItem, _p: string | null) => {}, onSetTaskDue = async (_t: TaskItem, _d: string | null) => {}, onSetTaskRemind = async (_t: TaskItem, _r: string | null) => {}, onSetTaskRepeat = async (_t: TaskItem, _r: string | null) => {}, onAddTask = async (_text: string): Promise<string | null> => null }: {
 		onOpenTask?: (t: TaskItem) => void;
 		onToggleTask?: (t: TaskItem) => Promise<void>;
 		onSetTaskPriority?: (t: TaskItem, p: string | null) => Promise<void>;
 		onSetTaskDue?: (t: TaskItem, d: string | null) => Promise<void>;
 		onSetTaskRemind?: (t: TaskItem, r: string | null) => Promise<void>;
 		onSetTaskRepeat?: (t: TaskItem, r: string | null) => Promise<void>;
+		/** Write a new task to the vault's inbox note; resolves to that note's path. */
+		onAddTask?: (text: string) => Promise<string | null>;
 	} = $props();
 
 	let tasks = $state<TaskItem[]>([]);
@@ -334,6 +337,68 @@
 		agendaPane?.querySelector(`[data-agenda="${section}"]`)?.scrollIntoView({ block: 'start', behavior: 'smooth' });
 	}
 
+	// ── Quick add ──
+	// One line typed in the agenda becomes a task in the vault's inbox note. Phrases such as
+	// "due in 2 days" or "remind tomorrow 9:30" are turned into due:/remind:/repeat: tokens.
+	const DEFAULT_INBOX = 'Inbox.md';
+	let quickText = $state('');
+	let quickBusy = $state(false);
+	let quickError = $state<string | null>(null);
+	let inboxMenuOpen = $state(false);
+	let inboxDraft = $state('');
+	const inboxNote = $derived(activeVaultConfig($appConfig)?.tasks_inbox || DEFAULT_INBOX);
+	const inboxLabel = $derived(inboxNote.replace(/\.md$/i, ''));
+	const quickTask = $derived(parseQuickTask(quickText, new Date(`${today}T${nowTime}`)));
+	const quickChanged = $derived(!!quickTask.line && quickTask.line !== quickText.trim().replace(/\s+/g, ' '));
+
+	// Notes that already hold tasks, as vault-relative paths, to pick the inbox from.
+	const inboxSuggestions = $derived.by(() => {
+		const vault = $appConfig?.active_vault ?? '';
+		const notes = new Set<string>();
+		for (const t of tasks) {
+			if (vault && t.note_path.startsWith(vault)) notes.add(t.note_path.slice(vault.length).replace(/\\/g, '/').replace(/^\/+/, ''));
+		}
+		return [...notes].sort((a, b) => a.localeCompare(b));
+	});
+
+	async function addQuickTask() {
+		const line = quickTask.line;
+		if (!line || quickBusy) return;
+		quickBusy = true;
+		quickError = null;
+		try {
+			const path = await onAddTask(line);
+			quickText = '';
+			if (path) await loadNote(path);
+		} catch (error) {
+			quickError = $ui("tasks.quickAdd.failed", { error: error instanceof Error ? error.message : String(error) });
+		} finally {
+			quickBusy = false;
+		}
+	}
+
+	function openInboxMenu() {
+		inboxDraft = inboxLabel;
+		quickError = null;
+		inboxMenuOpen = !inboxMenuOpen;
+	}
+
+	async function saveInbox(note: string | null) {
+		const active = activeVaultConfig($appConfig);
+		if (!active) return;
+		try {
+			const stored = await setTasksInbox(note?.trim() || null);
+			const current = $appConfig;
+			const target = activeVaultConfig(current);
+			if (current && target) {
+				$appConfig = { ...current, vaults: current.vaults.map((v) => v === target ? { ...v, tasks_inbox: stored } : v) };
+			}
+			inboxMenuOpen = false;
+		} catch (error) {
+			quickError = String(error);
+		}
+	}
+
 	// Drag a task (from the agenda or "No due date") onto a day to (re)schedule it.
 	let draggedTask = $state<TaskItem | null>(null);
 	let dragOverDate = $state<string | null>(null);
@@ -602,6 +667,35 @@
 						<span class="ag-stat-label">{$ui("tasks.agenda.unplanned")}</span>
 					</button>
 				</div>
+				<form class="ag-add" onsubmit={(e) => { e.preventDefault(); void addQuickTask(); }}>
+					<div class="ag-add-head">
+						<button type="button" class="ag-add-inbox" title={$ui("tasks.quickAdd.inbox")} aria-label={$ui("tasks.quickAdd.inbox")} aria-expanded={inboxMenuOpen} onclick={openInboxMenu}>
+							<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>
+							<span>{inboxLabel}</span>
+						</button>
+					</div>
+					{#if inboxMenuOpen}
+						<div class="ag-inbox-menu">
+							<input class="ag-inbox-input" type="text" list="ag-inbox-notes" aria-label={$ui("tasks.quickAdd.inbox")} placeholder="Inbox" bind:value={inboxDraft} spellcheck="false" autocomplete="off" onkeydown={(e) => { if (e.key === 'Enter') { e.preventDefault(); void saveInbox(inboxDraft); } else if (e.key === 'Escape') inboxMenuOpen = false; }} />
+							<datalist id="ag-inbox-notes">
+								{#each inboxSuggestions as note (note)}<option value={note.replace(/\.md$/i, '')}></option>{/each}
+							</datalist>
+							<p class="ag-inbox-hint">{$ui("tasks.quickAdd.inboxHint")}</p>
+							<div class="due-actions">
+								<button type="button" class="prio-opt" disabled={!inboxDraft.trim()} onclick={() => saveInbox(inboxDraft)}>{$ui("tasks.save")}</button>
+								<button type="button" class="prio-opt prio-clear" onclick={() => saveInbox(null)}>{$ui("tasks.quickAdd.useDefault")}</button>
+							</div>
+						</div>
+					{/if}
+					<div class="ag-add-row">
+						<input class="ag-add-input" type="text" enterkeyhint="done" autocomplete="off" aria-label={$ui("tasks.quickAdd.add")} placeholder={$ui("tasks.quickAdd.placeholder")} bind:value={quickText} disabled={quickBusy} />
+						<button type="submit" class="ag-add-btn" disabled={!quickTask.line || quickBusy} title={$ui("tasks.quickAdd.add")} aria-label={$ui("tasks.quickAdd.add")}>
+							<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+						</button>
+					</div>
+					{#if quickChanged}<div class="ag-add-preview" aria-live="polite">{quickTask.line}</div>{/if}
+					{#if quickError}<div class="ag-add-error" role="alert">{quickError}</div>{/if}
+				</form>
 				{#if agenda.overdue.length === 0 && agenda.today.length === 0}
 					<div class="tasks-empty-sm">{$ui("ui.nothing_due")}</div>
 				{:else}
@@ -1104,6 +1198,90 @@
 		white-space: nowrap;
 	}
 	.ag-stat.alert .ag-stat-num { color: #ef4444; }
+	.ag-add {
+		margin: 0 0 14px;
+		padding: 6px 10px 8px;
+		border: 1px solid var(--border-color);
+		border-radius: 8px;
+		background: var(--bg-secondary);
+	}
+	.ag-add:focus-within { border-color: var(--accent); }
+	.ag-add-head { display: flex; }
+	.ag-add-inbox {
+		display: inline-flex;
+		align-items: center;
+		gap: 4px;
+		max-width: 100%;
+		padding: 2px 4px;
+		margin-left: -4px;
+		border: none;
+		border-radius: 4px;
+		background: transparent;
+		color: var(--text-secondary);
+		font-family: inherit;
+		font-size: 11px;
+		cursor: pointer;
+	}
+	.ag-add-inbox:hover { background: var(--bg-hover); color: var(--text-primary); }
+	.ag-add-inbox span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+	.ag-add-row { display: flex; align-items: center; gap: 6px; }
+	.ag-add-input {
+		flex: 1;
+		min-width: 0;
+		padding: 4px 0;
+		border: none;
+		background: transparent;
+		color: var(--text-primary);
+		font-family: inherit;
+		font-size: 14px;
+	}
+	.ag-add-input:focus { outline: none; }
+	.ag-add-input::placeholder { color: var(--text-tertiary); }
+	.ag-add-btn {
+		display: flex;
+		align-items: center;
+		justify-content: center;
+		width: 28px;
+		height: 28px;
+		flex-shrink: 0;
+		border: none;
+		border-radius: 6px;
+		background: var(--accent);
+		color: #fff;
+		cursor: pointer;
+	}
+	.ag-add-btn:disabled { background: transparent; color: var(--text-tertiary); cursor: default; }
+	.ag-add-preview {
+		margin-top: 2px;
+		font-size: 11px;
+		font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+		color: var(--text-secondary);
+		overflow-wrap: anywhere;
+	}
+	.ag-add-error { margin-top: 4px; font-size: 12px; color: #ef4444; }
+	.ag-inbox-menu {
+		display: flex;
+		flex-direction: column;
+		gap: 6px;
+		margin: 4px 0 8px;
+		padding-bottom: 8px;
+		border-bottom: 1px solid var(--border-color);
+	}
+	.ag-inbox-input {
+		padding: 5px 8px;
+		border: 1px solid var(--border-color);
+		border-radius: 5px;
+		background: var(--bg-primary);
+		color: var(--text-primary);
+		font-family: inherit;
+		font-size: 13px;
+	}
+	.ag-inbox-input:focus { outline: none; border-color: var(--accent); }
+	.ag-inbox-hint { margin: 0; font-size: 11px; color: var(--text-tertiary); }
+	/* 16px keeps iOS from zooming the page when the field takes focus. */
+	.tasks-view.mobile .ag-add-input, .tasks-view.mobile .ag-inbox-input { font-size: 16px; min-height: 36px; }
+	.tasks-view.mobile .ag-add-btn { width: 40px; height: 40px; }
+	.tasks-view.mobile .ag-add-inbox { min-height: 32px; font-size: 12px; }
 	.ag-row {
 		display: flex;
 		gap: 10px;

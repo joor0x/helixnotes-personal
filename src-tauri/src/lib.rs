@@ -19,6 +19,7 @@ mod search_folders;
 mod state;
 mod sync;
 mod task_bulk;
+mod task_inbox;
 mod types;
 mod vault;
 
@@ -308,6 +309,9 @@ pub fn run() {
             commands::set_habits_folder,
             habits::get_habits,
             habits::toggle_habit_entry,
+            task_inbox::set_tasks_inbox,
+            task_inbox::ensure_tasks_inbox,
+            task_inbox::append_note_task,
             organize::organize_plan,
             organize::organize_cancel,
             commands::get_git_info,

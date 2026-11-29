@@ -56,7 +56,7 @@
 	import TagLabel from './TagLabel.svelte';
 	import { isMobile, isAndroid } from '$lib/platform';
 
-	let { onNoteSelected = (_path: string, _content: string, _task?: TaskItem) => {}, onNoteMoved = () => {}, onBeforeNoteSwitch = async () => true, onBeforeNoteDuplicate = async () => true, onBeforePathMutation = async () => null, onPathsMoved = async (_old: string, _next: string) => {}, onUpdateActiveNote, onTagsChanged, onRefreshTags, onNoteCreated = () => {}, onToggleTask = async (_t: TaskItem) => {}, onSetTaskPriority = async (_t: TaskItem, _p: string | null) => {}, onSetTaskDue = async (_t: TaskItem, _d: string | null) => {}, onSetTaskRemind = async (_t: TaskItem, _r: string | null) => {}, onSetTaskRepeat = async (_t: TaskItem, _r: string | null) => {}, onToggleHabit = async (_path: string, _date: string): Promise<string[] | null> => null, onNoteReselected = () => {} }: {
+	let { onNoteSelected = (_path: string, _content: string, _task?: TaskItem) => {}, onNoteMoved = () => {}, onBeforeNoteSwitch = async () => true, onBeforeNoteDuplicate = async () => true, onBeforePathMutation = async () => null, onPathsMoved = async (_old: string, _next: string) => {}, onUpdateActiveNote, onTagsChanged, onRefreshTags, onNoteCreated = () => {}, onToggleTask = async (_t: TaskItem) => {}, onSetTaskPriority = async (_t: TaskItem, _p: string | null) => {}, onSetTaskDue = async (_t: TaskItem, _d: string | null) => {}, onSetTaskRemind = async (_t: TaskItem, _r: string | null) => {}, onSetTaskRepeat = async (_t: TaskItem, _r: string | null) => {}, onAddTask = async (_text: string): Promise<string | null> => null, onToggleHabit = async (_path: string, _date: string): Promise<string[] | null> => null, onNoteReselected = () => {} }: {
 		onNoteSelected?: (path: string, content: string, task?: TaskItem) => void;
 		onNoteMoved?: () => void;
 		onBeforeNoteSwitch?: () => Promise<boolean>;
@@ -72,6 +72,7 @@
 		onSetTaskDue?: (t: TaskItem, d: string | null) => Promise<void>;
 		onSetTaskRemind?: (t: TaskItem, r: string | null) => Promise<void>;
 		onSetTaskRepeat?: (t: TaskItem, r: string | null) => Promise<void>;
+		onAddTask?: (text: string) => Promise<string | null>;
 		onToggleHabit?: (path: string, date: string) => Promise<string[] | null>;
 		/** The note that is already open was picked again (it may be behind the habits grid). */
 		onNoteReselected?: () => void;
@@ -1399,7 +1400,7 @@
 	<!-- svelte-ignore a11y_no_static_element_interactions -->
 	<div class="list-content" class:tasks-mode={$viewMode === 'tasks'} bind:this={listContainer} onscroll={onListScroll} ondblclick={handleListDoubleClick}>
 		{#if $viewMode === 'tasks'}
-			<TasksView onOpenTask={openTask} onToggleTask={onToggleTask} onSetTaskPriority={onSetTaskPriority} onSetTaskDue={onSetTaskDue} onSetTaskRemind={onSetTaskRemind} onSetTaskRepeat={onSetTaskRepeat} />
+			<TasksView onOpenTask={openTask} onToggleTask={onToggleTask} onSetTaskPriority={onSetTaskPriority} onSetTaskDue={onSetTaskDue} onSetTaskRemind={onSetTaskRemind} onSetTaskRepeat={onSetTaskRepeat} onAddTask={onAddTask} />
 		{/if}
 		{#if $viewMode === 'habits' && isMobile}
 			<HabitsView compact onOpen={openHabit} onToggle={onToggleHabit} />

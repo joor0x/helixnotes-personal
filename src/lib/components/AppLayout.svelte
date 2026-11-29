@@ -92,7 +92,7 @@
 		tabletNavHidden = hidden;
 		localStorage.setItem('helix-tablet-nav-hidden', hidden ? '1' : '0');
 	}
-	import { openVault, restoreExternalVault, loadVaultState, saveVaultState, readNote, deleteNote, createDailyNote, createBackup, getPendingOpenFile, ackPendingOpenFile, getTasks, openExternalMarkdown, addQuickAccess, removeQuickAccess, getQuickAccess, setTheme, syncNow, gitSyncNow, setTaskDone, setTaskPriority, setTaskDue, setTaskRemind, setTaskRepeat, toggleHabitEntry } from '$lib/api';
+	import { openVault, restoreExternalVault, loadVaultState, saveVaultState, readNote, deleteNote, createDailyNote, createBackup, getPendingOpenFile, ackPendingOpenFile, getTasks, openExternalMarkdown, addQuickAccess, removeQuickAccess, getQuickAccess, setTheme, syncNow, gitSyncNow, setTaskDone, setTaskPriority, setTaskDue, setTaskRemind, setTaskRepeat, toggleHabitEntry, ensureTasksInbox, appendNoteTask } from '$lib/api';
 	import { syncNativeReminders, takeReminderNote } from '$lib/utils/native-reminders';
 	import { repeatLabelsFrom } from '$lib/utils/task-recurrence';
 	import { darkThemes, isAndroid, isMobile as isMobileTarget } from '$lib/platform';
@@ -851,6 +851,21 @@
 			console.error('Failed to update task:', error);
 		}
 		scheduleReminderSync();
+	}
+
+	// Quick add: the task goes to the vault's inbox note, which may be the note open in the
+	// editor. Resolves to the note's path; rejects when the task was not written.
+	async function addInboxTask(text: string): Promise<string | null> {
+		if (!ownerIsCurrent()) return null;
+		const vault = ownerVault!;
+		const path = await ensureTasksInbox(vault);
+		let written = false;
+		const operation = async () => { await appendNoteTask(vault, path, text); written = true; };
+		if (path === $activeNotePath && editor) await editor.applyNativeTaskChange(path, operation);
+		else await operation();
+		if (!written) throw new Error('The inbox note has unsaved changes');
+		scheduleReminderSync();
+		return path;
 	}
 
 	async function toggleTask(task: TaskItem) {
@@ -1702,7 +1717,7 @@
 				<Sidebar bind:this={sidebar} onViewChanged={handleViewChanged} onBeforeNoteChange={() => editor?.flushSave() ?? Promise.resolve(true)} onBeforePathMutation={() => editor?.beginPathMutation() ?? Promise.resolve(() => {})} onPathsMoved={handlePathsMoved} />
 			</div>
 			<div class="mobile-panel" class:active={tabletLayout ? tabletNavShown && $mobileView !== 'sidebar' : $mobileView === 'notelist'}>
-				<NoteList bind:this={noteList} onNoteSelected={handleNoteSelected} onBeforeNoteSwitch={() => editor?.flushSave() ?? Promise.resolve(true)} onBeforeNoteDuplicate={() => editor?.forceSave() ?? Promise.resolve(true)} onBeforePathMutation={() => editor?.beginPathMutation() ?? Promise.resolve(() => {})} onPathsMoved={handlePathsMoved} onUpdateActiveNote={updateActiveNoteMetadata} onTagsChanged={handleTagsChanged} onRefreshTags={() => { if (!isMobile) void sidebar?.refreshTags(); }} onNoteMoved={() => sidebar?.refresh()} onNoteCreated={(token) => { editor?.focusTitle(token); }} onToggleTask={toggleTask} onSetTaskPriority={changeTaskPriority} onSetTaskDue={changeTaskDue} onSetTaskRemind={changeTaskRemind} onSetTaskRepeat={changeTaskRepeat} onToggleHabit={toggleHabit} onNoteReselected={() => { taskNoteOpened = true; }} />
+				<NoteList bind:this={noteList} onNoteSelected={handleNoteSelected} onBeforeNoteSwitch={() => editor?.flushSave() ?? Promise.resolve(true)} onBeforeNoteDuplicate={() => editor?.forceSave() ?? Promise.resolve(true)} onBeforePathMutation={() => editor?.beginPathMutation() ?? Promise.resolve(() => {})} onPathsMoved={handlePathsMoved} onUpdateActiveNote={updateActiveNoteMetadata} onTagsChanged={handleTagsChanged} onRefreshTags={() => { if (!isMobile) void sidebar?.refreshTags(); }} onNoteMoved={() => sidebar?.refresh()} onNoteCreated={(token) => { editor?.focusTitle(token); }} onToggleTask={toggleTask} onSetTaskPriority={changeTaskPriority} onSetTaskDue={changeTaskDue} onSetTaskRemind={changeTaskRemind} onSetTaskRepeat={changeTaskRepeat} onAddTask={addInboxTask} onToggleHabit={toggleHabit} onNoteReselected={() => { taskNoteOpened = true; }} />
 			</div>
 			<div class="mobile-panel mobile-editor-panel" class:active={$mobileView === 'editor' || tabletLayout}>
 				<Editor bind:this={editor} onMoveToTrash={trashOpenNote} onOutlineChange={handleOutlineChange} onShowTag={showTagNotes} />
@@ -1763,7 +1778,7 @@
 
 				{#if !$notelistCollapsed}
 					<div class="notelist-panel" style="width: {$notelistWidth}px">
-						<NoteList bind:this={noteList} onNoteSelected={handleNoteSelected} onBeforeNoteSwitch={() => editor?.flushSave() ?? Promise.resolve(true)} onBeforeNoteDuplicate={() => editor?.forceSave() ?? Promise.resolve(true)} onBeforePathMutation={() => editor?.beginPathMutation() ?? Promise.resolve(() => {})} onPathsMoved={handlePathsMoved} onUpdateActiveNote={updateActiveNoteMetadata} onTagsChanged={handleTagsChanged} onRefreshTags={() => { if (!isMobile) void sidebar?.refreshTags(); }} onNoteMoved={() => sidebar?.refresh()} onNoteCreated={(token) => { editor?.focusTitle(token); }} onToggleTask={toggleTask} onSetTaskPriority={changeTaskPriority} onSetTaskDue={changeTaskDue} onSetTaskRemind={changeTaskRemind} onSetTaskRepeat={changeTaskRepeat} onToggleHabit={toggleHabit} onNoteReselected={() => { taskNoteOpened = true; }} />
+						<NoteList bind:this={noteList} onNoteSelected={handleNoteSelected} onBeforeNoteSwitch={() => editor?.flushSave() ?? Promise.resolve(true)} onBeforeNoteDuplicate={() => editor?.forceSave() ?? Promise.resolve(true)} onBeforePathMutation={() => editor?.beginPathMutation() ?? Promise.resolve(() => {})} onPathsMoved={handlePathsMoved} onUpdateActiveNote={updateActiveNoteMetadata} onTagsChanged={handleTagsChanged} onRefreshTags={() => { if (!isMobile) void sidebar?.refreshTags(); }} onNoteMoved={() => sidebar?.refresh()} onNoteCreated={(token) => { editor?.focusTitle(token); }} onToggleTask={toggleTask} onSetTaskPriority={changeTaskPriority} onSetTaskDue={changeTaskDue} onSetTaskRemind={changeTaskRemind} onSetTaskRepeat={changeTaskRepeat} onAddTask={addInboxTask} onToggleHabit={toggleHabit} onNoteReselected={() => { taskNoteOpened = true; }} />
 					</div>
 
 					<ResizeHandle onResize={handleNotelistResize} />

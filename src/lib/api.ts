@@ -660,6 +660,21 @@ export async function setGitSettings(settings: {
   return invoke("set_git_settings", settings);
 }
 
+/** Set the active vault's task inbox note (vault-relative), or `null` for the default `Inbox.md`. */
+export async function setTasksInbox(note: string | null): Promise<string | null> {
+  return invoke("set_tasks_inbox", { note });
+}
+
+/** Path of the vault's task inbox note, created when it does not exist yet. */
+export async function ensureTasksInbox(vaultPath: string): Promise<string> {
+  return invoke("ensure_tasks_inbox", { vaultPath });
+}
+
+/** Add an open task as the last line of a note. */
+export async function appendNoteTask(vaultPath: string, notePath: string, text: string): Promise<void> {
+  return invoke("append_note_task", { vaultPath, notePath, text });
+}
+
 // ── Habits ──
 
 /** The active vault's habits; empty when the vault has no habits folder. */

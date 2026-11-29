@@ -82,6 +82,8 @@ export interface VaultConfig {
   last_git_sync_time?: string | null;
   /** Vault-relative folder whose notes are habits. Unset turns habits off. */
   habits_folder?: string | null;
+  /** Vault-relative note that receives quick-added tasks. Unset means `Inbox.md`. */
+  tasks_inbox?: string | null;
 }
 
 /** A note in the habits folder; `entries` are the days done (YYYY-MM-DD, sorted). */

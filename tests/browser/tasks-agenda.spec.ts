@@ -41,5 +41,30 @@ for (const platform of platforms) {
 		await days.nth(0).getByRole('button', { name: 'Toggle done' }).first().click();
 		expect(await page.evaluate(() => (window as any).tasksAgendaFixture.toggled())).toEqual(['Renew passport']);
 		await expect(stats).toHaveText(['1', '1', '1']);
+
+		// Quick add: the phrase is replaced by tokens, shown before sending, and the task lands in its day.
+		const dayAfterTomorrow = await page.evaluate(() => (window as any).tasksAgendaFixture.day(2));
+		const input = page.getByRole('textbox', { name: 'Add task' });
+		await expect(page.getByRole('button', { name: 'Add task' })).toBeDisabled();
+		await input.fill('Buy stamps due in 2 days');
+		await expect(page.locator('.ag-add-preview')).toHaveText(`Buy stamps due:${dayAfterTomorrow}`);
+		await page.screenshot({ path: testInfo.outputPath(`agenda-add-${platform.name.replace(' ', '-')}.png`) });
+		await input.press('Enter');
+		expect(await page.evaluate(() => (window as any).tasksAgendaFixture.added())).toEqual([`Buy stamps due:${dayAfterTomorrow}`]);
+		await expect(input).toHaveValue('');
+		await expect(days.nth(1).locator('.ag-text')).toHaveText(['Buy stamps', 'Call the dentist']);
+
+		// The inbox note can be changed and set back to the default.
+		await page.getByRole('button', { name: 'Inbox note' }).click();
+		await page.getByRole('combobox', { name: 'Inbox note' }).fill('Tasks/Later');
+		await page.screenshot({ path: testInfo.outputPath(`agenda-inbox-${platform.name.replace(' ', '-')}.png`) });
+		await page.getByRole('button', { name: 'Save' }).click();
+		await expect(page.getByRole('button', { name: 'Inbox note' })).toHaveText('Tasks/Later');
+		expect(await page.evaluate(() => (window as any).tasksAgendaFixture.inbox())).toBe('Tasks/Later.md');
+		await page.getByRole('button', { name: 'Inbox note' }).click();
+		await page.getByRole('button', { name: 'Use default (Inbox)' }).click();
+		await expect(page.getByRole('button', { name: 'Inbox note' })).toHaveText('Inbox');
+		const overflowAfter = await page.evaluate(() => { const pane = document.querySelector('.agenda-pane')!; return pane.scrollWidth - pane.clientWidth; });
+		expect(overflowAfter).toBeLessThanOrEqual(0);
 	});
 }

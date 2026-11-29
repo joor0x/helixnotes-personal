@@ -139,6 +139,9 @@ pub struct VaultConfig {
     /// Vault-relative folder whose notes are habits. Unset (the default) turns habits off.
     #[serde(default)]
     pub habits_folder: Option<String>,
+    /// Vault-relative note that receives quick-added tasks. Unset means `Inbox.md`.
+    #[serde(default)]
+    pub tasks_inbox: Option<String>,
 }
 
 /// A habit: a note in the vault's habits folder whose `entries` frontmatter lists the days done.

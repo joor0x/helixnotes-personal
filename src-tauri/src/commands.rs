@@ -4636,7 +4636,7 @@ fn vault_matches_identity(vault: &VaultConfig, path: &str, bookmark_id: Option<&
     }
 }
 
-fn active_vault_index(config: &AppConfig) -> Result<usize, String> {
+pub(crate) fn active_vault_index(config: &AppConfig) -> Result<usize, String> {
     let active = config.active_vault.as_deref().ok_or("No active vault")?;
     config
         .vaults
@@ -5387,7 +5387,7 @@ mod config_permission_tests {
     }
 }
 
-fn save_app_config(config: &AppConfig) -> Result<(), String> {
+pub(crate) fn save_app_config(config: &AppConfig) -> Result<(), String> {
     let path = app_config_path()?;
     save_app_config_to(config, &path)
 }
