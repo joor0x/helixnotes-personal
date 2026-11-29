@@ -33,6 +33,18 @@ for (const platform of platforms) {
 		await expect(days.nth(0).locator('.ag-due').first()).toHaveText('18 days ago');
 		await expect(days.nth(1).locator('.ag-due')).toHaveText('in 2 days');
 
+		// A counter narrows the agenda to its group and gives everything back on a second press.
+		const stat = (name: string) => page.locator('.ag-stat', { hasText: name });
+		await stat('Overdue').click();
+		await expect(page.locator('.ag-text')).toHaveText(['Renew passport', '08:00 Pack the backpack']);
+		await stat('To do').click();
+		await expect(page.locator('.ag-text')).toHaveText(['Water the plants']);
+		await stat('Unplanned').click();
+		await expect(page.locator('.ag-text')).toHaveText(['Someday maybe']);
+		await expect(stat('Unplanned')).toHaveAttribute('aria-pressed', 'true');
+		await stat('Unplanned').click();
+		await expect(days).toHaveCount(4);
+
 		// Nothing may spill out of the pane sideways at any width.
 		const overflow = await page.evaluate(() => { const pane = document.querySelector('.agenda-pane')!; return pane.scrollWidth - pane.clientWidth; });
 		expect(overflow).toBeLessThanOrEqual(0);

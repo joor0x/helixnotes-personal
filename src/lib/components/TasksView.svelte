@@ -321,7 +321,14 @@
 	const agendaTodo = $derived(agenda.today.filter((t) => !t.completed).length);
 	const agendaUnplanned = $derived(agenda.unplanned.filter((t) => !t.completed).length);
 	const relativeDays = $derived(new Intl.RelativeTimeFormat($locale, { numeric: 'auto' }));
-	let agendaPane = $state<HTMLElement | null>(null);
+	// A counter narrows the agenda to its group; pressing it again shows everything.
+	type AgendaFocus = 'todo' | 'overdue' | 'unplanned';
+	let agendaFocus = $state<AgendaFocus | null>(null);
+	const toggleAgendaFocus = (focus: AgendaFocus) => { agendaFocus = agendaFocus === focus ? null : focus; };
+	const agendaTodayRows = $derived([
+		...(agendaFocus === null || agendaFocus === 'overdue' ? agenda.overdue : []),
+		...(agendaFocus === null || agendaFocus === 'todo' ? agenda.today : []),
+	]);
 
 	function agendaDayTitle(date: string): string {
 		const [y, mo, d] = date.split('-').map(Number);
@@ -331,10 +338,6 @@
 
 	function relativeDue(t: TaskItem): string {
 		return t.due ? relativeDays.format(daysBetween(today, t.due), 'day') : $ui("ui.set_due_date");
-	}
-
-	function scrollAgendaTo(section: string) {
-		agendaPane?.querySelector(`[data-agenda="${section}"]`)?.scrollIntoView({ block: 'start', behavior: 'smooth' });
 	}
 
 	// ── Quick add ──
@@ -649,20 +652,20 @@
 			</div>
 		</div>
 	{:else if viewLayout === 'agenda'}
-		<div class="agenda-pane" bind:this={agendaPane}>
+		<div class="agenda-pane">
 			<section class="ag-day ag-today" data-agenda="today">
 				<h3 class="ag-date">{agendaDayTitle(today)}</h3>
 				<div class="ag-title">{$ui("ui.today")}</div>
 				<div class="ag-stats">
-					<button class="ag-stat" onclick={() => scrollAgendaTo('today')}>
+					<button class="ag-stat" class:active={agendaFocus === 'todo'} aria-pressed={agendaFocus === 'todo'} onclick={() => toggleAgendaFocus('todo')}>
 						<span class="ag-stat-num">{agendaTodo}</span>
 						<span class="ag-stat-label">{$ui("tasks.agenda.todo")}</span>
 					</button>
-					<button class="ag-stat" class:alert={agenda.overdue.length > 0} onclick={() => scrollAgendaTo('today')}>
+					<button class="ag-stat" class:alert={agenda.overdue.length > 0} class:active={agendaFocus === 'overdue'} aria-pressed={agendaFocus === 'overdue'} onclick={() => toggleAgendaFocus('overdue')}>
 						<span class="ag-stat-num">{agenda.overdue.length}</span>
 						<span class="ag-stat-label">{$ui("ui.overdue")}</span>
 					</button>
-					<button class="ag-stat" onclick={() => scrollAgendaTo('unplanned')}>
+					<button class="ag-stat" class:active={agendaFocus === 'unplanned'} aria-pressed={agendaFocus === 'unplanned'} onclick={() => toggleAgendaFocus('unplanned')}>
 						<span class="ag-stat-num">{agendaUnplanned}</span>
 						<span class="ag-stat-label">{$ui("tasks.agenda.unplanned")}</span>
 					</button>
@@ -696,20 +699,21 @@
 					{#if quickChanged}<div class="ag-add-preview" aria-live="polite">{quickTask.line}</div>{/if}
 					{#if quickError}<div class="ag-add-error" role="alert">{quickError}</div>{/if}
 				</form>
-				{#if agenda.overdue.length === 0 && agenda.today.length === 0}
-					<div class="tasks-empty-sm">{$ui("ui.nothing_due")}</div>
-				{:else}
-					{#each agenda.overdue as t (rowKey(t))}{@render agendaRow(t)}{/each}
-					{#each agenda.today as t (rowKey(t))}{@render agendaRow(t)}{/each}
+				{#if agendaFocus !== 'unplanned'}
+					{#if agendaTodayRows.length === 0}
+						<div class="tasks-empty-sm">{$ui("ui.nothing_due")}</div>
+					{:else}
+						{#each agendaTodayRows as t (rowKey(t))}{@render agendaRow(t)}{/each}
+					{/if}
 				{/if}
 			</section>
-			{#each agenda.upcoming as day (day.date)}
+			{#each agendaFocus === null ? agenda.upcoming : [] as day (day.date)}
 				<section class="ag-day">
 					<h3 class="ag-date">{agendaDayTitle(day.date)}</h3>
 					{#each day.tasks as t (rowKey(t))}{@render agendaRow(t)}{/each}
 				</section>
 			{/each}
-			{#if agenda.unplanned.length}
+			{#if agenda.unplanned.length && (agendaFocus === null || agendaFocus === 'unplanned')}
 				<section class="ag-day" data-agenda="unplanned">
 					<h3 class="ag-date">{$ui("ui.no_due_date", { value0: agenda.unplanned.length })}</h3>
 					{#each agenda.unplanned as t (rowKey(t))}{@render agendaRow(t)}{/each}
@@ -1188,6 +1192,7 @@
 		cursor: pointer;
 	}
 	.ag-stat:hover { background: var(--bg-hover); }
+	.ag-stat.active { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
 	.ag-stat-num { font-size: 16px; font-weight: 600; line-height: 1.2; }
 	.ag-stat-label {
 		max-width: 100%;
