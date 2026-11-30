@@ -7374,23 +7374,30 @@
 			return;
 		}
 		if (!editor) return;
-		if (aiEmptyNote) {
-			// Parse title from first line, rest is content
-			const lines = result.split('\n');
-			let title = lines[0]?.replace(/^#+\s*/, '').trim() || 'Untitled';
-			const body = lines.slice(1).join('\n').replace(/^\n+/, '');
-			if ($activeNote) {
-				$activeNote.meta.title = title;
-				markEdited();
+		try {
+			if (aiEmptyNote) {
+				// Parse title from first line, rest is content
+				const lines = result.split('\n');
+				let title = lines[0]?.replace(/^#+\s*/, '').trim() || 'Untitled';
+				const body = lines.slice(1).join('\n').replace(/^\n+/, '');
+				if ($activeNote) {
+					$activeNote.meta.title = title;
+					markEdited();
+				}
+				editor.commands.setContent(markdownToHtml(body));
+			} else if (aiWholeNote) {
+				// Media have already been validated/restored for both editor modes.
+				editor.commands.setContent(markdownToHtml(result));
+			} else {
+				// Replace the selected range with the AI result (convert markdown → HTML so TipTap renders it properly)
+				const html = markdownToHtml(result);
+				editor.commands.insertContentAt({ from: aiSelectionFrom, to: aiSelectionTo }, html);
 			}
-			editor.commands.setContent(markdownToHtml(body));
-		} else if (aiWholeNote) {
-			// Media have already been validated/restored for both editor modes.
-			editor.commands.setContent(markdownToHtml(result));
-		} else {
-			// Replace the selected range with the AI result (convert markdown → HTML so TipTap renders it properly)
-			const html = markdownToHtml(result);
-			editor.commands.insertContentAt({ from: aiSelectionFrom, to: aiSelectionTo }, html);
+		} catch (e) {
+			// Never leave the button silently doing nothing: keep the result and say why.
+			console.error('Failed to apply the AI result:', e);
+			aiError = String(e instanceof Error ? e.message : e);
+			return;
 		}
 		closeAiMenu();
 	}

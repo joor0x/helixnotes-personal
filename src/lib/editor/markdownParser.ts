@@ -417,7 +417,7 @@ export function createEditorMarkdownParser(): MarkdownIt {
 
   md.core.ruler.before('inline', 'helix_tasks', state => {
     const lists: { open: Token; firstItem: boolean; item: Token | null; firstParagraph: boolean }[] = [];
-    for (const token of state.tokens) {
+    for (const [index, token] of state.tokens.entries()) {
       if (token.type === 'bullet_list_open' || token.type === 'ordered_list_open') {
         lists.push({ open: token, firstItem: true, item: null, firstParagraph: true });
       } else if (token.type === 'bullet_list_close' || token.type === 'ordered_list_close') lists.pop();
@@ -438,6 +438,13 @@ export function createEditorMarkdownParser(): MarkdownIt {
         const checkbox = token.content.match(/^\[(x| )\](?:[^\S\n]+|$)/u);
         if (!checkbox) continue;
         token.content = token.content.slice(checkbox[0].length);
+        // A tight item hides its <p>; an empty `- [ ]` would then be a taskItem with no paragraph,
+        // which the schema rejects when the HTML is inserted as a slice (AI Replace, paste).
+        if (!token.content) {
+          const open = state.tokens[index - 1], close = state.tokens[index + 1];
+          if (open?.type === 'paragraph_open') open.hidden = false;
+          if (close?.type === 'paragraph_close') close.hidden = false;
+        }
         list.item.attrSet('data-type', 'taskItem');
         list.item.attrSet('data-checked', checkbox[1] === 'x' ? 'true' : 'false');
         if (list.firstItem) list.open.attrSet('data-type', 'taskList');

@@ -144,6 +144,8 @@ test('task and empty-paragraph handling uses real block structure, including nes
   assert.match(html, /data-checked="true"[^>]*>[\s\S]*<strong>done<\/strong>/);
   assert.match(html, /<p><\/p>\n<h1>Next<\/h1>/);
   assert.doesNotMatch(parser.render('`- [x] not a task` and `<!-- -->`'), /data-checked|<p><\/p>/);
+  // An empty task keeps a paragraph so a slice insert (AI Replace, paste) is valid for the schema.
+  assert.match(parser.render('- [ ] \n- [ ] '), /<li data-type="taskItem" data-checked="false">\n<p><\/p>\n<\/li>/);
 });
 
 test('image-only gaps remain outside code and do not alter inline images', () => {
