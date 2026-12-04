@@ -8,6 +8,8 @@
 	import { activeVaultIdentity, type VaultSwitchResult } from '$lib/utils/vault-switch';
 	import type { VaultConfig } from '$lib/types';
 	import { isTrashedNote } from '$lib/utils/paths';
+	import { isSshPath } from '$lib/utils/ssh';
+	import { sshConnections, watchSshConnections } from '$lib/stores/ssh';
 
 	let {
 		onNewNote = () => {},
@@ -28,6 +30,16 @@
 	} = $props();
 
 	const appWindow = getCurrentWindow();
+
+	// Connection state of the active vault when it lives on an SSH server.
+	watchSshConnections();
+	const sshStatus = $derived.by(() => {
+		const vault = $appConfig?.active_vault;
+		if (!isSshPath(vault)) return null;
+		const path = vault!.replace(/\\/g, '/');
+		const status = Object.values($sshConnections).find((item) => path.startsWith(`${item.prefix.replace(/\\/g, '/')}/`));
+		return { state: status?.state ?? 'connected', message: status?.message ?? '' };
+	});
 	const isMac = navigator.platform.startsWith('Mac');
 	const modKey = isMac ? '⌘' : 'Ctrl';
 	let maximized = $state(false);
@@ -116,6 +128,11 @@
 	<div class="titlebar-vault-switcher">
 		<VaultSwitcher vaults={$appConfig?.vaults ?? []} active={activeVaultIdentity($appConfig)} busy={switching} onselect={onSwitchVault} onadd={onAddVault} onmanage={onManageVaults} />
 	</div>
+	{#if sshStatus}
+		<span class="ssh-status" data-state={sshStatus.state} role="status" title={sshStatus.message || $ui("ssh.privateBadge")}>
+			<span class="ssh-dot" aria-hidden="true"></span>{$ui(`ssh.status.${sshStatus.state}`)}
+		</span>
+	{/if}
 	{#if $appConfig?.show_note_switcher}
 		<div class="titlebar-note-switcher">
 			<NoteSwitcher {onSelectNote} />
@@ -210,6 +227,12 @@
 		pointer-events: none;
 	}
 
+	.ssh-status { display: inline-flex; align-items: center; gap: 5px; flex-shrink: 0; margin-left: 6px; padding: 2px 8px; border: 1px solid var(--border-color); border-radius: 999px; color: var(--text-secondary); font-size: 11px; white-space: nowrap; }
+	.ssh-dot { width: 7px; height: 7px; border-radius: 50%; background: #2ea043; }
+	.ssh-status[data-state='reconnecting'] .ssh-dot { background: #d29922; animation: ssh-pulse 1s ease-in-out infinite; }
+	.ssh-status[data-state='disconnected'] { color: var(--danger); border-color: var(--danger); }
+	.ssh-status[data-state='disconnected'] .ssh-dot { background: var(--danger); }
+	@keyframes ssh-pulse { 50% { opacity: .3; } }
 	.titlebar-vault-switcher { min-width: 0; max-width: 200px; margin-left: 10px; -webkit-app-region: no-drag; }
 	.titlebar-note-switcher {
 		display: flex;

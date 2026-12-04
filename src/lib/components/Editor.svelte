@@ -39,6 +39,7 @@
 	import { Decoration, DecorationSet } from '@tiptap/pm/view';
 	import { DOMParser as PMDOMParser, DOMSerializer, Slice, type Node as ProseMirrorNode } from '@tiptap/pm/model';
 	import { convertFileSrc } from '@tauri-apps/api/core';
+	import { fileSrc } from '$lib/utils/file-src';
 	import { getCurrentWindow } from '@tauri-apps/api/window';
 	import { readFile } from '@tauri-apps/plugin-fs';
 	import { openFile, openUrl, copyFileTo, copyImageToClipboard as copyImageToClipboardCmd, writeBytesTo, copyPngToClipboard, copyTextToClipboard } from '$lib/api';
@@ -1282,7 +1283,7 @@
 				const root = currentNoteAssetRoot();
 				const pdfHeight = $appConfig?.pdf_height ?? 600;
 				const local = resolveFileReference(src, root ? `${root}/.vault-root` : $activeNotePath, root);
-				const displaySrc = convertFileSrc(local.path) + local.suffix;
+				const displaySrc = fileSrc(local.path) + local.suffix;
 				return ['div', mergeAttributes({ 'data-pdf-src': src, 'data-pdf-name': name, class: 'pdf-embed' }),
 					['iframe', { src: displaySrc, width: '100%', height: `${pdfHeight}px`, frameborder: '0' }],
 					['p', { class: 'pdf-label' }, name],
@@ -3616,7 +3617,7 @@
 			return src;
 		}
 		// Already an asset-localhost URL
-		if (src.startsWith('http://asset.localhost') || src.startsWith('https://asset.localhost')) {
+		if (src.startsWith('http://asset.localhost') || src.startsWith('https://asset.localhost') || src.startsWith('ssh-asset:') || src.startsWith('http://ssh-asset.localhost')) {
 			return src;
 		}
 		// External http/https URLs: proxy through Tauri's imgproxy protocol
@@ -3625,7 +3626,7 @@
 			return convertFileSrc(src, 'imgproxy');
 		}
 		const local = resolveFileReference(src, $activeNotePath, currentNoteAssetRoot());
-		return convertFileSrc(normalizePath(local.path)) + local.suffix;
+		return fileSrc(normalizePath(local.path)) + local.suffix;
 	}
 
 	// A web image whose load fails stays blank until the note is drawn again, so ask again a
@@ -5592,7 +5593,7 @@
 			const safeName = mdit.utils.escapeHtml(name);
 			if (showInline) {
 				const pdfHeight = $appConfig?.pdf_height ?? 600;
-				const displaySrc = convertFileSrc(local.path) + local.suffix;
+				const displaySrc = fileSrc(local.path) + local.suffix;
 				return `<div data-pdf-src="${safeSrc}" data-pdf-name="${safeName}" class="pdf-embed"><iframe src="${mdit.utils.escapeHtml(displaySrc)}" width="100%" height="${pdfHeight}px"></iframe><p class="pdf-label">${safeName}</p></div>`;
 			}
 			return `<div data-pdf-src="${safeSrc}" data-pdf-name="${safeName}" class="pdf-embed-mobile"><a href="${mdit.utils.escapeHtml(pdfSrc)}" class="pdf-link-mobile">\uD83D\uDCC4 ${safeName}</a></div>`;

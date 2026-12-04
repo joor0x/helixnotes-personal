@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { convertFileSrc } from '@tauri-apps/api/core';
+	import { fileSrc } from '$lib/utils/file-src';
 	import { appConfig, tagStyles } from '$lib/stores/app';
 	import NotebookGlyph from './NotebookGlyph.svelte';
 	import { decodeBuiltinNotebookIcon } from '$lib/utils/notebook-icons';
@@ -27,7 +27,7 @@
 		const icon = style?.icon;
 		const vault = $appConfig?.active_vault;
 		if (!icon || builtinIcon || icon.startsWith('builtin:') || !vault) return null;
-		return convertFileSrc(`${vault}/${icon}`);
+		return fileSrc(`${vault}/${icon}`);
 	});
 </script>
 

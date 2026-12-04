@@ -56,13 +56,13 @@
 
 	function imageSourceAllowed(source: string): boolean {
 		if (/[\u0000-\u0020\u007f]/.test(source)) return false;
-		if (/^(?:asset|imgproxy):\/\//i.test(source)) return true;
+		if (/^(?:asset|ssh-asset|imgproxy):\/\//i.test(source)) return true;
 		if (/^data:image\/(?:png|jpeg|gif|webp|avif|bmp);base64,[a-z\d+/=]+$/i.test(source)) return true;
 		try {
 			const url = new URL(source);
 			if (url.protocol === 'blob:') return new URL(url.pathname).origin === window.location.origin;
 			return ['http:', 'https:'].includes(url.protocol)
-				&& ['asset.localhost', 'imgproxy.localhost'].includes(url.hostname)
+				&& ['asset.localhost', 'ssh-asset.localhost', 'imgproxy.localhost'].includes(url.hostname)
 				&& !url.username && !url.password && !url.port;
 		} catch {
 			return false;
