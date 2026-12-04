@@ -138,6 +138,7 @@ pub async fn save_external_attachment<R: Runtime>(
     name: String,
     data: Vec<u8>,
 ) -> Result<String, String> {
+    crate::vfs::ensure_local_vault(&note_path, "Saving attachments next to a note")?;
     let note = std::fs::canonicalize(&note_path).map_err(|error| error.to_string())?;
     crate::commands::ensure_scoped_path(&app, &note)?;
     if !note.is_file() || note.extension().and_then(|ext| ext.to_str()) != Some("md") {

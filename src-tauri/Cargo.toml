@@ -79,3 +79,6 @@ tauri-plugin-single-instance = "2"
 tauri-plugin-window-state = "2"
 arboard = { version = "3", features = ["image-data", "wayland-data-control"] }
 png = "0.17"
+# Pure-Rust SSH (ring backend): no OpenSSL or other C toolchain needed on Windows/MSVC.
+russh = { version = "0.63.1", default-features = false, features = ["ring", "rsa", "flate2"] }
+russh-sftp = "4.0.0"

@@ -205,6 +205,8 @@ export interface AppConfig {
   new_notes_in_source_mode: boolean;
   new_note_editor_mode?: 'rich' | 'live' | 'source' | null;
   show_tray_icon: boolean;
+  /** Windows keep web data in memory only. Required to open SSH vaults. */
+  ssh_private_webview?: boolean;
   close_to_tray: boolean;
   enable_wiki_links: boolean;
   startup_view: StartupView;
@@ -353,3 +355,18 @@ export interface TaskItem {
   tags?: string[];
   priority: string | null;
 }
+
+export interface SshConnectionStatus {
+  /** `user@host:port` */
+  authority: string;
+  prefix: string;
+  state: 'connected' | 'reconnecting' | 'disconnected';
+  message?: string | null;
+}
+
+export type SshConnectFailure =
+  | { kind: 'host_key_unknown'; host: string; key_type: string; fingerprint: string; message: string }
+  | { kind: 'host_key_changed'; host: string; message: string }
+  | { kind: 'auth_failed'; needs_secret: boolean; message: string }
+  | { kind: 'private_mode_required'; message: string }
+  | { kind: 'other'; message: string };

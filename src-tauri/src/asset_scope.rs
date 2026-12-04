@@ -37,6 +37,10 @@ pub fn external_note_root<R: Runtime>(
 /// Grants asset-protocol access only to a vault selected by the user.
 /// `.helixnotes` is added explicitly because Unix glob matching excludes hidden paths.
 pub fn allow_vault_assets<R: Runtime>(app: &AppHandle<R>, vault_path: &Path) -> Result<(), String> {
+    // An SSH vault has nothing on disk to grant access to; `ssh-asset` serves its files.
+    if crate::vfs::is_remote(vault_path) {
+        return Ok(());
+    }
     // Keep the canonical native path: Tauri's scope normalizes Unix paths plus
     // Windows drive, verbatim, and UNC prefixes when matching asset requests.
     let vault = std::fs::canonicalize(vault_path).map_err(|error| {

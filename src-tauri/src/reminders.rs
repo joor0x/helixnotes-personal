@@ -343,7 +343,7 @@ mod scheduler {
             let files = crate::commands::vault_markdown_files(vault);
             let mut next = HashMap::with_capacity(files.len());
             for path in files {
-                let Ok(meta) = std::fs::metadata(&path) else {
+                let Ok(meta) = crate::vfs::fs::metadata(&path) else {
                     continue;
                 };
                 let (mtime, size) = (
@@ -353,7 +353,7 @@ mod scheduler {
                 let entry = match self.cache.remove(&path) {
                     Some(cached) if cached.0 == mtime && cached.1 == size => cached,
                     _ => {
-                        let tasks = std::fs::read_to_string(&path)
+                        let tasks = crate::vfs::fs::read_to_string(&path)
                             .map(|raw| {
                                 let name = path.file_name().unwrap_or_default().to_string_lossy();
                                 let (meta, body) =
@@ -392,6 +392,11 @@ mod scheduler {
             let Some(vault) = vault.filter(|_| enabled) else {
                 return;
             };
+            // An SSH vault must leave no trace on this computer, and the operating system keeps
+            // a history of notifications (with the task text) on disk.
+            if crate::vfs::is_remote(std::path::Path::new(&vault)) {
+                return;
+            }
             let now = Local::now().naive_local();
             let mut changed = false;
             for task in self.refresh(&vault) {

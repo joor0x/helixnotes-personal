@@ -1,6 +1,7 @@
 //! Quick-added tasks go to one note per vault, the task inbox: `Inbox.md` at the vault root
 //! unless the vault names another note. The note is created the first time it is needed.
 
+use crate::vfs::VfsPathExt;
 use std::path::Path;
 
 use tauri::State;
@@ -47,7 +48,7 @@ fn ensure_inbox(vault_path: &str, inbox: &str) -> Result<String, String> {
     };
     let relative: std::path::PathBuf = inbox.split('/').collect();
     let target = Path::new(vault_path).join(relative);
-    if target.is_file() {
+    if target.v_is_file() {
         return Ok(target.to_string_lossy().into_owned());
     }
     if let Some(folder) = folder {

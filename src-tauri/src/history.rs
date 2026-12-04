@@ -1,4 +1,5 @@
-use std::fs;
+use crate::vfs::fs;
+use crate::vfs::VfsPathExt;
 use std::path::{Component, Path, PathBuf};
 
 use chrono::{DateTime, Utc};
@@ -60,6 +61,21 @@ fn is_snapshot_file(path: &Path) -> bool {
 
 fn snapshot_path(dir: &Path, raw_content: &str) -> Result<(), String> {
     use std::io::Write;
+    if crate::vfs::is_remote(dir) {
+        // No local temporary file for an SSH vault: upload under the first free timestamp.
+        let mut instant = Utc::now();
+        loop {
+            let timestamp = instant.format("%Y-%m-%dT%H-%M-%S%.3f");
+            let path = dir.join(format!("{timestamp}.md"));
+            match crate::vfs::write_new(&path, raw_content.as_bytes()) {
+                Ok(()) => return Ok(()),
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                    instant += chrono::Duration::milliseconds(1);
+                }
+                Err(error) => return Err(error.to_string()),
+            }
+        }
+    }
     let mut temporary = tempfile::Builder::new()
         .prefix(".helixnotes-history-")
         .tempfile_in(dir)
@@ -192,7 +208,7 @@ pub fn force_snapshot(
 /// List all version snapshots for a note, newest first.
 pub fn list_versions(vault_path: &str, note_id: &str) -> Result<Vec<VersionEntry>, String> {
     let dir = history_dir(vault_path, note_id)?;
-    if !dir.exists() {
+    if !dir.v_exists() {
         return Ok(Vec::new());
     }
 

@@ -253,6 +253,13 @@ pub async fn run(
     if cfg!(mobile) {
         return Err("AI CLI providers are only available on desktop".into());
     }
+    // The request is handed to the tool through temporary files on this computer.
+    if crate::vfs::active_vault_is_remote() {
+        return Err(
+            "AI command-line tools are not available for SSH vaults. Choose an API provider."
+                .into(),
+        );
+    }
     let binary = resolve_binary(provider, custom_path)?;
     let workdir = tempfile::Builder::new()
         .prefix("helixnotes-ai-")

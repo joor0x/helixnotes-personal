@@ -1,3 +1,4 @@
+use crate::vfs::VfsPathExt;
 use notify::event::{CreateKind, ModifyKind, RemoveKind, RenameMode};
 use notify::{Config, Event, EventKind, PollWatcher, RecommendedWatcher, RecursiveMode, Watcher};
 use std::collections::HashMap;
@@ -63,6 +64,11 @@ pub enum VaultWatcher {
     Portal {
         _watcher: PortalWatcher,
     },
+    /// A vault on an SSH server, watched there with `inotifywait` or by polling.
+    #[cfg(desktop)]
+    Remote {
+        _watcher: crate::vfs::watcher::RemoteWatcher,
+    },
 }
 
 fn collect_changes(event: Event, vault_root: &Path, changes: &mut HashMap<PathBuf, &'static str>) {
@@ -87,8 +93,8 @@ fn collect_changes(event: Event, vault_root: &Path, changes: &mut HashMap<PathBu
         // Removed/renamed directories no longer pass is_dir(). Retain unknown
         // missing paths so external notebook changes still reach the UI.
         if path.extension().and_then(|extension| extension.to_str()) != Some("md")
-            && !path.is_dir()
-            && !(may_be_directory && !path.exists())
+            && !path.v_is_dir()
+            && !(may_be_directory && !path.v_exists())
         {
             continue;
         }
@@ -103,7 +109,7 @@ fn collect_changes(event: Event, vault_root: &Path, changes: &mut HashMap<PathBu
 
 pub(crate) fn changed_entry(path: PathBuf, event_type: &str, vault_root: &Path) -> FileEvent {
     let is_note =
-        path.extension().and_then(|extension| extension.to_str()) == Some("md") && path.is_file();
+        path.extension().and_then(|extension| extension.to_str()) == Some("md") && path.v_is_file();
     let note = if is_note {
         read_note_entry_fast(&path, vault_root).ok()
     } else {
@@ -111,7 +117,7 @@ pub(crate) fn changed_entry(path: PathBuf, event_type: &str, vault_root: &Path) 
     };
     // Atomic replacement may also report removal of the old destination. The
     // final filesystem state, not the platform's rename spelling, is authoritative.
-    let event_type = if path.exists() {
+    let event_type = if path.v_exists() {
         if event_type == "remove" {
             "modify"
         } else {
@@ -137,7 +143,17 @@ pub fn start_watcher(app: AppHandle, vault_path: String) -> Result<VaultWatcher,
     let is_flatpak = option_env!("HELIXNOTES_INSTALL_TYPE") == Some("flatpak");
     let backend = watcher_backend_for_target(is_ios, is_flatpak);
     let config = Config::default().with_poll_interval(poll_interval_for_target(is_ios, is_flatpak));
+    #[cfg(desktop)]
+    let remote = crate::vfs::is_remote(Path::new(&vault_path));
+    #[cfg(not(desktop))]
+    let remote = false;
     let watcher = match backend {
+        #[cfg(desktop)]
+        _ if remote => VaultWatcher::Remote {
+            _watcher: crate::vfs::watcher::RemoteWatcher::start(Path::new(&vault_path), tx)?,
+        },
+        #[cfg(not(desktop))]
+        _ if remote => return Err("SSH vaults are not available on this platform".into()),
         WatcherBackend::Recommended => {
             let mut watcher = RecommendedWatcher::new(tx, config).map_err(|e| e.to_string())?;
             watcher
@@ -218,7 +234,7 @@ pub fn start_watcher(app: AppHandle, vault_path: String) -> Result<VaultWatcher,
             let mut refresh_vault = false;
             for (path, event_type) in changes.drain() {
                 if path.extension().and_then(|extension| extension.to_str()) == Some("md")
-                    && !path.is_dir()
+                    && !path.v_is_dir()
                 {
                     if let Some(search) = &search {
                         if let Err(error) = search.queue_index_note(&path.to_string_lossy()) {

@@ -44,10 +44,11 @@ pub fn window_state_file() -> Option<PathBuf> {
 }
 
 /// Main window creation is deferred to `create_main_window` when portable, because a window
-/// made from the config cannot take an absolute data directory.
+/// made from the config cannot take an absolute data directory, and in private mode, because
+/// the config cannot ask for a webview without a profile on disk.
 #[cfg(desktop)]
-pub fn defer_main_window<R: tauri::Runtime>(context: &mut tauri::Context<R>) {
-    if !is_active() {
+pub fn defer_main_window<R: tauri::Runtime>(context: &mut tauri::Context<R>, private: bool) {
+    if !is_active() && !private {
         return;
     }
     for window in &mut context.config_mut().app.windows {
@@ -58,11 +59,19 @@ pub fn defer_main_window<R: tauri::Runtime>(context: &mut tauri::Context<R>) {
 }
 
 /// Builds the main window from its config, with its webview data inside the portable folder.
+///
+/// In private mode the webview is incognito instead (InPrivate on WebView2, an ephemeral
+/// session on WebKit): cache, storage and other web data stay in memory and vanish on exit.
+/// SSH vaults require it, so nothing they show is written to this computer.
 #[cfg(desktop)]
-pub fn create_main_window<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> tauri::Result<()> {
-    let Some(data_directory) = webview_data_dir() else {
+pub fn create_main_window<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    private: bool,
+) -> tauri::Result<()> {
+    let data_directory = webview_data_dir();
+    if data_directory.is_none() && !private {
         return Ok(());
-    };
+    }
     let Some(config) = app
         .config()
         .app
@@ -73,9 +82,13 @@ pub fn create_main_window<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> tauri
     else {
         return Ok(());
     };
-    tauri::WebviewWindowBuilder::from_config(app, &config)?
-        .data_directory(data_directory)
-        .build()?;
+    let mut builder = tauri::WebviewWindowBuilder::from_config(app, &config)?;
+    if private {
+        builder = builder.incognito(true);
+    } else if let Some(data_directory) = data_directory {
+        builder = builder.data_directory(data_directory);
+    }
+    builder.build()?;
     Ok(())
 }
 
@@ -103,7 +116,9 @@ pub async fn open_note_window<R: tauri::Runtime>(
             .min_inner_size(500.0, 400.0)
             .decorations(false)
             .center();
-    if let Some(data_directory) = webview_data_dir() {
+    if crate::vfs::commands::private_webview() {
+        builder = builder.incognito(true);
+    } else if let Some(data_directory) = webview_data_dir() {
         builder = builder.data_directory(data_directory);
     }
     builder.build().map(|_| ()).map_err(|e| e.to_string())

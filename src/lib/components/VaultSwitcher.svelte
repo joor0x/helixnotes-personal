@@ -3,6 +3,7 @@
 	import { t } from '$lib/i18n';
 	import type { VaultConfig, VaultIdentity } from '$lib/types';
 	import { sameVault, vaultIdentity, vaultIdentityKey, vaultDisplayName, type VaultSwitchResult } from '$lib/utils/vault-switch';
+	import { sshDisplayPath } from '$lib/utils/ssh';
 	import { findTypeaheadIndex, typeaheadQuery, TYPEAHEAD_TIMEOUT } from '$lib/utils/select-navigation';
 
 	let { vaults, active, busy = false, onselect, onadd, onmanage }: {
@@ -124,7 +125,7 @@
 
 <div class="vault-switcher" bind:this={root}>
 	<button type="button" class="vault-trigger" class:open disabled={busy || pending} bind:this={trigger}
-		aria-label={`${$t('vaultSwitcher.label')}: ${name}`} title={active?.path ?? name} aria-haspopup="menu" aria-expanded={open} aria-controls={open ? menuId : undefined}
+		aria-label={`${$t('vaultSwitcher.label')}: ${name}`} title={active ? sshDisplayPath(active.path) : name} aria-haspopup="menu" aria-expanded={open} aria-controls={open ? menuId : undefined}
 		onclick={() => open ? dismiss(true) : show()} onkeydown={event => {
 			if (event.key === 'ArrowDown' || event.key === 'ArrowUp') { event.preventDefault(); event.stopPropagation(); void show(event.key === 'ArrowUp' ? vaults.length + 1 : undefined); }
 			if (event.key === 'Escape') { event.stopPropagation(); dismiss(true); }
@@ -137,9 +138,9 @@
 		<div class="vault-menu" id={menuId} role="menu" aria-label={$t('vaultSwitcher.label')} aria-busy={busy || pending} tabindex="-1" style={position} use:portal onkeydown={onMenuKeydown}>
 			{#each vaults as vault (vaultIdentityKey(vaultIdentity(vault)))}
 				<button type="button" class="vault-option" role="menuitemradio" aria-checked={sameVault(vaultIdentity(vault), active)} tabindex="-1" disabled={busy || pending}
-					data-name={vaultDisplayName(vault)} title={vault.path} onclick={() => run(() => onselect(vault))}>
+					data-name={vaultDisplayName(vault)} title={sshDisplayPath(vault.path)} onclick={() => run(() => onselect(vault))}>
 					<span class="vault-check" aria-hidden="true">{#if sameVault(vaultIdentity(vault), active)}✓{/if}</span>
-					<span class="vault-description"><span class="vault-name">{vaultDisplayName(vault)}</span><span class="vault-path">{vault.path}</span></span>
+					<span class="vault-description"><span class="vault-name">{vaultDisplayName(vault)}</span><span class="vault-path">{sshDisplayPath(vault.path)}</span></span>
 				</button>
 			{:else}<p class="vault-empty">{$t('vaultSwitcher.empty')}</p>{/each}
 			<div class="vault-separator" role="separator"></div>

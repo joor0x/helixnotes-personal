@@ -16,6 +16,7 @@
 	import InfoPanel from './InfoPanel.svelte';
 	import TitleBar from './TitleBar.svelte';
 	import VaultSwitcher from './VaultSwitcher.svelte';
+	import { isSshPath } from '$lib/utils/ssh';
 	import { createVaultSwitch, activeVaultIdentity, mergeVaultActivation, vaultEventMatches } from '$lib/utils/vault-switch';
 	import { open as openFolderDialog } from '@tauri-apps/plugin-dialog';
 	import ResizeHandle from './ResizeHandle.svelte';
@@ -368,7 +369,8 @@
 		if (!ownerIsCurrent() || backupInFlight) return;
 		const config = get(appConfig);
 		const vault = activeVaultConfig(config);
-		if (!config?.backup_enabled || !vault) return;
+		// Backups are local copies; an SSH vault never leaves its server.
+		if (!config?.backup_enabled || !vault || isSshPath(vault.path)) return;
 		const interval = parseFrequencyMs(config.backup_frequency);
 		const last = vault.last_backup_time ? new Date(vault.last_backup_time).getTime() : 0;
 		if (Date.now() - last < interval) return;

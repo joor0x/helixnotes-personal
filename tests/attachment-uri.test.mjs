@@ -23,6 +23,7 @@ function fixture(note = '/vault/Projects/Note.md', vault = '/vault', known = [])
     $activeNotePath: note, $appConfig: { active_vault: vault, vaults: known.map(path => ({ path })) },
     normalizePath: path => paths.resolvePathFromFile('', path),
     convertFileSrc: path => `http://asset.localhost/${encodeURIComponent(path)}`,
+    fileSrc: path => `http://asset.localhost/${encodeURIComponent(path)}`,
   });
   return { context, resolve: script.runInContext(context) };
 }

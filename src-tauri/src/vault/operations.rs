@@ -3,15 +3,16 @@ use crate::types::{
     TrashContents, TrashNotebookEntry, VaultState,
 };
 use crate::vault::frontmatter;
+use crate::vfs::fs;
+use crate::vfs::VfsPathExt;
+use crate::vfs::WalkDir;
 use chrono::{DateTime, Local, Locale, Utc};
 use rayon::prelude::*;
 use std::cmp::Ordering;
 use std::collections::HashSet;
-use std::fs;
 use std::io::{Read, Write};
 use std::path::{Component, Path, PathBuf};
 use uuid::Uuid;
-use walkdir::WalkDir;
 
 pub fn helixnotes_dir(vault_path: &str) -> PathBuf {
     Path::new(vault_path).join(".helixnotes")
@@ -42,7 +43,7 @@ fn ensure_vault_content_path(
 
 fn ensure_vault_content_dir(vault_path: &str, requested_path: &Path) -> Result<PathBuf, String> {
     let requested = ensure_vault_content_path(vault_path, requested_path, true)?;
-    if !requested.is_dir() {
+    if !requested.v_is_dir() {
         return Err("Vault destination is not a directory".to_string());
     }
     Ok(requested)
@@ -50,7 +51,7 @@ fn ensure_vault_content_dir(vault_path: &str, requested_path: &Path) -> Result<P
 
 fn ensure_note_path(vault_path: &str, requested_path: &Path) -> Result<PathBuf, String> {
     let requested = ensure_vault_content_path(vault_path, requested_path, false)?;
-    if !requested.is_file()
+    if !requested.v_is_file()
         || requested
             .extension()
             .and_then(|extension| extension.to_str())
@@ -67,7 +68,7 @@ fn ensure_readable_note_path(vault_path: &str, requested_path: &Path) -> Result<
     }
 
     let trashed_note = ensure_trash_entry(vault_path, requested_path)?;
-    if !trashed_note.is_file()
+    if !trashed_note.v_is_file()
         || trashed_note
             .extension()
             .and_then(|extension| extension.to_str())
@@ -80,7 +81,7 @@ fn ensure_readable_note_path(vault_path: &str, requested_path: &Path) -> Result<
 
 fn ensure_notebook_path(vault_path: &str, requested_path: &Path) -> Result<PathBuf, String> {
     let requested = ensure_vault_content_path(vault_path, requested_path, false)?;
-    if !requested.is_dir() {
+    if !requested.v_is_dir() {
         return Err("Notebook path must point to a directory".to_string());
     }
     Ok(requested)
@@ -231,13 +232,16 @@ fn exclusive_rename_unsupported(error: &std::io::Error) -> bool {
 // The best such a volume allows: refuse an existing target, then rename. The check and the
 // rename are two steps, which is why this is only used where the single step does not exist.
 fn rename_after_checking(src: &Path, dest: &Path) -> std::io::Result<()> {
-    if dest.symlink_metadata().is_ok() {
+    if dest.v_symlink_metadata().is_ok() {
         return Err(std::io::ErrorKind::AlreadyExists.into());
     }
     fs::rename(src, dest)
 }
 
 fn rename_exclusive(src: &Path, dest: &Path) -> std::io::Result<()> {
+    if crate::vfs::is_remote(src) || crate::vfs::is_remote(dest) {
+        return crate::vfs::rename_noreplace(src, dest);
+    }
     match rename_exclusive_native(src, dest) {
         Err(error) if exclusive_rename_unsupported(&error) => rename_after_checking(src, dest),
         result => result,
@@ -254,7 +258,7 @@ pub(crate) fn persist_without_replacing(
     match temporary.persist_noclobber(dest) {
         Ok(_) => Ok(()),
         Err(error) if exclusive_rename_unsupported(&error.error) => {
-            if dest.symlink_metadata().is_ok() {
+            if dest.v_symlink_metadata().is_ok() {
                 return Err(tempfile::PersistError {
                     error: std::io::ErrorKind::AlreadyExists.into(),
                     file: error.file,
@@ -338,7 +342,7 @@ pub fn ensure_vault_structure(vault_path: &str) -> Result<(), String> {
     fs::create_dir_all(hn_dir.join("attachments")).map_err(|e| e.to_string())?;
 
     let config_path = hn_dir.join("config.json");
-    if !config_path.exists() {
+    if !config_path.v_exists() {
         let config = serde_json::json!({
             "version": "0.1.0",
             "created": Utc::now().to_rfc3339()
@@ -348,14 +352,14 @@ pub fn ensure_vault_structure(vault_path: &str) -> Result<(), String> {
     }
 
     let state_path = hn_dir.join("state.json");
-    if !state_path.exists() {
+    if !state_path.v_exists() {
         let state = VaultState::default();
         fs::write(&state_path, serde_json::to_string_pretty(&state).unwrap())
             .map_err(|e| e.to_string())?;
     }
 
     let gitignore_path = hn_dir.join(".gitignore");
-    if !gitignore_path.exists() {
+    if !gitignore_path.v_exists() {
         fs::write(&gitignore_path, "trash/\nindex.json\nstate.json\n")
             .map_err(|e| e.to_string())?;
     }
@@ -418,7 +422,7 @@ fn compare_natural_names(left: &str, right: &str) -> Ordering {
 
 pub fn scan_notebooks(vault_path: &str) -> Result<Vec<NotebookEntry>, String> {
     let root = Path::new(vault_path);
-    if !root.exists() {
+    if !root.v_exists() {
         return Err("Vault path does not exist".to_string());
     }
     Ok(scan_dir_recursive(root, vault_path))
@@ -549,7 +553,7 @@ pub(crate) fn is_hidden(path: &Path) -> bool {
 
 pub fn count_root_notes(vault_path: &str) -> Result<usize, String> {
     let root = Path::new(vault_path);
-    if !root.exists() {
+    if !root.v_exists() {
         return Err("Vault path does not exist".to_string());
     }
     let count = fs::read_dir(root)
@@ -573,10 +577,10 @@ pub fn scan_notes(vault_path: &str, notebook_path: Option<&str>) -> Result<Vec<N
         "scan_notes: vault={}, scan={}, exists={}",
         vault_path,
         scan_path,
-        root.exists()
+        root.v_exists()
     );
 
-    if !root.exists() {
+    if !root.v_exists() {
         return Err("Path does not exist".to_string());
     }
 
@@ -592,7 +596,9 @@ pub fn scan_notes(vault_path: &str, notebook_path: Option<&str>) -> Result<Vec<N
                 Ok(rd) => rd
                     .filter_map(|e| e.ok())
                     .map(|e| e.path())
-                    .filter(|p| p.is_file() && p.extension().and_then(|x| x.to_str()) == Some("md"))
+                    .filter(|p| {
+                        p.v_is_file() && p.extension().and_then(|x| x.to_str()) == Some("md")
+                    })
                     .collect(),
                 Err(_) => Vec::new(),
             }
@@ -606,7 +612,7 @@ pub fn scan_notes(vault_path: &str, notebook_path: Option<&str>) -> Result<Vec<N
                 })
                 .filter_map(|e| e.ok())
                 .map(|e| e.path().to_path_buf())
-                .filter(|p| p.is_file() && p.extension().and_then(|x| x.to_str()) == Some("md"))
+                .filter(|p| p.v_is_file() && p.extension().and_then(|x| x.to_str()) == Some("md"))
                 .collect()
         };
 
@@ -627,7 +633,7 @@ pub fn scan_notes(vault_path: &str, notebook_path: Option<&str>) -> Result<Vec<N
                 .map_err(|e| e.to_string())?
                 .filter_map(|e| e.ok())
                 .map(|e| e.path())
-                .filter(|p| p.is_file() && p.extension().and_then(|x| x.to_str()) == Some("md"))
+                .filter(|p| p.v_is_file() && p.extension().and_then(|x| x.to_str()) == Some("md"))
                 .collect()
         } else {
             WalkDir::new(root)
@@ -639,7 +645,7 @@ pub fn scan_notes(vault_path: &str, notebook_path: Option<&str>) -> Result<Vec<N
                 })
                 .filter_map(|e| e.ok())
                 .map(|e| e.path().to_path_buf())
-                .filter(|p| p.is_file() && p.extension().and_then(|x| x.to_str()) == Some("md"))
+                .filter(|p| p.v_is_file() && p.extension().and_then(|x| x.to_str()) == Some("md"))
                 .collect()
         };
 
@@ -723,6 +729,9 @@ fn frontmatter_state(head: &[u8]) -> Option<Option<usize>> {
 /// Reads the start of a note: its whole frontmatter plus a block of body for previews, instead
 /// of a fixed prefix that truncates long frontmatter and loses its title and tags.
 pub(crate) fn read_note_head(path: &Path) -> Result<String, String> {
+    if crate::vfs::is_remote(path) {
+        return read_remote_note_head(path);
+    }
     let mut file = fs::File::open(path).map_err(|e| e.to_string())?;
     let mut head = Vec::with_capacity(NOTE_HEAD_BLOCK);
     let mut target = NOTE_HEAD_BLOCK;
@@ -743,6 +752,26 @@ pub(crate) fn read_note_head(path: &Path) -> Result<String, String> {
         };
     }
     Ok(String::from_utf8_lossy(&head).into_owned())
+}
+
+/// The same growth rule as `read_note_head`, with one ranged SFTP read per step instead of a
+/// local file handle.
+fn read_remote_note_head(path: &Path) -> Result<String, String> {
+    let mut target = NOTE_HEAD_BLOCK;
+    loop {
+        let head = crate::vfs::read_head(path, target).map_err(|e| e.to_string())?;
+        if head.len() < target || head.len() >= NOTE_HEAD_LIMIT {
+            return Ok(String::from_utf8_lossy(&head).into_owned());
+        }
+        target = match frontmatter_state(&head) {
+            None => return Ok(String::from_utf8_lossy(&head).into_owned()),
+            Some(None) => (head.len() * 2).min(NOTE_HEAD_LIMIT),
+            Some(Some(end)) if head.len() >= end + NOTE_HEAD_BLOCK => {
+                return Ok(String::from_utf8_lossy(&head).into_owned())
+            }
+            Some(Some(end)) => end + NOTE_HEAD_BLOCK,
+        };
+    }
 }
 
 /// Fast version: reads the frontmatter and the start of the body (enough for a preview).
@@ -948,7 +977,7 @@ pub fn set_note_hide_tasks(
 /// A folder that does not exist yet has no habits.
 pub fn list_habits(vault_path: &str, folder: &str) -> Result<Vec<crate::types::Habit>, String> {
     let dir = Path::new(vault_path).join(safe_relative_path(folder)?);
-    if !dir.exists() {
+    if !dir.v_exists() {
         return Ok(Vec::new());
     }
     let dir = ensure_notebook_path(vault_path, &dir)?;
@@ -957,7 +986,7 @@ pub fn list_habits(vault_path: &str, folder: &str) -> Result<Vec<crate::types::H
         .filter_map(|entry| entry.ok())
         .map(|entry| entry.path())
         .filter(|path| {
-            path.is_file()
+            path.v_is_file()
                 && !is_hidden(path)
                 && path.extension().and_then(|extension| extension.to_str()) == Some("md")
         })
@@ -994,14 +1023,18 @@ pub fn toggle_habit_entry(vault_path: &str, path: &str, date: &str) -> Result<Ve
 /// Create the vault-relative habits folder when it is missing.
 pub fn ensure_habits_folder(vault_path: &str, folder: &str) -> Result<(), String> {
     let dir = Path::new(vault_path).join(safe_relative_path(folder)?);
-    if !dir.exists() {
+    if !dir.v_exists() {
         fs::create_dir_all(&dir).map_err(|error| error.to_string())?;
     }
     ensure_notebook_path(vault_path, &dir).map(|_| ())
 }
 
 pub(crate) fn replace_file_atomically(path: &Path, content: &[u8]) -> Result<(), String> {
-    let permissions = match fs::metadata(path) {
+    if crate::vfs::is_remote(path) {
+        // No local temporary file: the upload and the atomic rename both happen on the server.
+        return crate::vfs::write_atomic(path, content).map_err(|error| error.to_string());
+    }
+    let permissions = match std::fs::metadata(path) {
         Ok(metadata) => {
             let permissions = metadata.permissions();
             if permissions.readonly() {
@@ -1053,7 +1086,7 @@ pub fn create_note(
 
     // Deduplicate filename
     let mut counter = 1;
-    while file_path.exists() {
+    while file_path.v_exists() {
         file_path = dir.join(format!("{} {}.md", filename, counter));
         counter += 1;
     }
@@ -1106,7 +1139,7 @@ pub fn duplicate_note(path: &str, vault_path: &str) -> Result<NoteEntry, String>
     let mut copy_number = 2;
     let mut copy_path = parent.join(format!("{}.md", sanitize_filename(&copy_title)));
 
-    while copy_path.exists() {
+    while copy_path.v_exists() {
         copy_title = format!("{} {}", base_title, copy_number);
         copy_number += 1;
         copy_path = parent.join(format!("{}.md", sanitize_filename(&copy_title)));
@@ -1267,17 +1300,25 @@ pub fn create_daily_note(
         .unwrap_or_else(|| "\n".to_string());
     // A template owns its body layout: do not insert another heading or copy its metadata.
     let raw = format!("{}{}", frontmatter::serialize_frontmatter(&meta), body);
-    let mut temporary = tempfile::Builder::new()
-        .prefix(".helixnotes-daily-")
-        .tempfile_in(&dir)
-        .map_err(|e| e.to_string())?;
-    temporary
-        .write_all(raw.as_bytes())
-        .map_err(|e| e.to_string())?;
-    temporary.as_file().sync_all().map_err(|e| e.to_string())?;
-    match temporary.persist_noclobber(&file_path) {
-        Ok(_) => {}
-        Err(error) if error.error.kind() == std::io::ErrorKind::AlreadyExists => {
+    let published = if crate::vfs::is_remote(&file_path) {
+        crate::vfs::write_new(&file_path, raw.as_bytes())
+    } else {
+        let mut temporary = tempfile::Builder::new()
+            .prefix(".helixnotes-daily-")
+            .tempfile_in(&dir)
+            .map_err(|e| e.to_string())?;
+        temporary
+            .write_all(raw.as_bytes())
+            .map_err(|e| e.to_string())?;
+        temporary.as_file().sync_all().map_err(|e| e.to_string())?;
+        temporary
+            .persist_noclobber(&file_path)
+            .map(drop)
+            .map_err(|error| error.error)
+    };
+    match published {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
             if fs::symlink_metadata(&file_path)
                 .map_err(|e| e.to_string())?
                 .file_type()
@@ -1288,7 +1329,7 @@ pub fn create_daily_note(
             ensure_note_path(vault_path, &file_path)?;
             return read_note_entry(&file_path, vault_root);
         }
-        Err(error) => return Err(error.error.to_string()),
+        Err(error) => return Err(error.to_string()),
     }
 
     let relative = file_path
@@ -1316,7 +1357,7 @@ pub fn create_notebook(
     };
     let parent = ensure_vault_content_dir(vault_path, &requested_parent)?;
     let dir_path = parent.join(safe_child_name(name)?);
-    if dir_path.exists() {
+    if dir_path.v_exists() {
         return Err("Notebook already exists".to_string());
     }
 
@@ -1384,21 +1425,28 @@ pub fn delete_notebook(vault_path: &str, notebook_path: &str) -> Result<(), Stri
         let trash_name = trash_name(&dirname);
         let dest = trash_dir.join(&trash_name);
         let meta_path = trash_dir.join(format!("{trash_name}.meta"));
-        let mut sidecar = match fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&meta_path)
-        {
-            Ok(file) => file,
-            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
-            Err(error) => return Err(error.to_string()),
-        };
-        if let Err(error) = sidecar.write_all(relative.as_bytes()) {
-            drop(sidecar);
-            let _ = fs::remove_file(&meta_path);
-            return Err(error.to_string());
+        if crate::vfs::is_remote(&meta_path) {
+            match crate::vfs::write_new(&meta_path, relative.as_bytes()) {
+                Ok(()) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(error) => return Err(error.to_string()),
+            }
+        } else {
+            let mut sidecar = match fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&meta_path)
+            {
+                Ok(file) => file,
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(error) => return Err(error.to_string()),
+            };
+            if let Err(error) = sidecar.write_all(relative.as_bytes()) {
+                drop(sidecar);
+                let _ = fs::remove_file(&meta_path);
+                return Err(error.to_string());
+            }
         }
-        drop(sidecar);
         match rename_exclusive(src, &dest) {
             Ok(()) => return Ok(()),
             Err(error) => {
@@ -2016,7 +2064,7 @@ pub(crate) fn rewrite_renamed_links(
     result
 }
 
-fn vault_notes(vault_path: &str) -> impl Iterator<Item = walkdir::DirEntry> {
+fn vault_notes(vault_path: &str) -> impl Iterator<Item = crate::vfs::WalkEntry> {
     let vault = Path::new(vault_path).to_path_buf();
     let hn_dir = helixnotes_dir(vault_path);
     WalkDir::new(vault.clone())
@@ -2026,7 +2074,7 @@ fn vault_notes(vault_path: &str) -> impl Iterator<Item = walkdir::DirEntry> {
         })
         .filter_map(|e| e.ok())
         .filter(|e| {
-            e.path().is_file() && e.path().extension().and_then(|ext| ext.to_str()) == Some("md")
+            e.path().v_is_file() && e.path().extension().and_then(|ext| ext.to_str()) == Some("md")
         })
 }
 
@@ -2062,7 +2110,7 @@ fn rewrite_links_in_vault(
 ) -> LinkRewrite {
     let vault = Path::new(vault_path);
     let renames = LinkRenames::new(renames);
-    let exists = |rel: &str| vault.join(rel).is_file();
+    let exists = |rel: &str| vault.join(rel).v_is_file();
     let mut notes = Vec::new();
     for entry in vault_notes(vault_path) {
         let path = entry.path();
@@ -2168,7 +2216,7 @@ fn notes_moved_with_notebook(old_dir: &Path, new_dir: &Path) -> Vec<(PathBuf, Pa
         .into_iter()
         .filter_map(|e| e.ok())
         .filter(|e| {
-            e.path().is_file() && e.path().extension().and_then(|ext| ext.to_str()) == Some("md")
+            e.path().v_is_file() && e.path().extension().and_then(|ext| ext.to_str()) == Some("md")
         })
         .filter_map(|e| {
             let suffix = e.path().strip_prefix(new_dir).ok()?;
@@ -2211,7 +2259,7 @@ pub fn move_note(
 
     let validated_dest = ensure_vault_content_dir(vault_path, Path::new(dest_notebook))?;
     let dest_dir = validated_dest.as_path();
-    if !dest_dir.is_dir() {
+    if !dest_dir.v_is_dir() {
         return Err("Destination notebook does not exist".to_string());
     }
 
@@ -2240,7 +2288,7 @@ pub fn move_notebook(
 
     let validated_dest = ensure_vault_content_dir(vault_path, Path::new(dest_parent))?;
     let dest_parent_path = validated_dest.as_path();
-    if !dest_parent_path.is_dir() {
+    if !dest_parent_path.v_is_dir() {
         return Err("Destination does not exist".to_string());
     }
 
@@ -2280,7 +2328,7 @@ fn cleanup_empty_trash_dir(vault_path: &str, dir: Option<&Path>) {
 
 pub fn get_trash_contents(vault_path: &str) -> Result<TrashContents, String> {
     let trash_dir = helixnotes_dir(vault_path).join("trash");
-    if !trash_dir.exists() {
+    if !trash_dir.v_exists() {
         return Ok(TrashContents {
             notes: Vec::new(),
             notebooks: Vec::new(),
@@ -2294,17 +2342,17 @@ pub fn get_trash_contents(vault_path: &str) -> Result<TrashContents, String> {
     for entry in fs::read_dir(&trash_dir).map_err(|e| e.to_string())? {
         let entry = entry.map_err(|e| e.to_string())?;
         let path = entry.path();
-        if path.is_file() && path.extension().and_then(|x| x.to_str()) == Some("md") {
+        if path.v_is_file() && path.extension().and_then(|x| x.to_str()) == Some("md") {
             if let Ok(note) = read_note_entry(&path, vault_root) {
                 notes.push(note);
             }
-        } else if path.is_dir() {
+        } else if path.v_is_dir() {
             let note_count = WalkDir::new(&path)
                 .min_depth(1)
                 .into_iter()
                 .filter_map(|e| e.ok())
                 .filter(|e| {
-                    e.path().is_file()
+                    e.path().v_is_file()
                         && e.path().extension().and_then(|x| x.to_str()) == Some("md")
                 })
                 .count();
@@ -2335,7 +2383,7 @@ pub fn restore_note(
 ) -> Result<String, String> {
     let validated = ensure_trash_entry(vault_path, Path::new(trash_path))?;
     let src = validated.as_path();
-    if !src.is_file() {
+    if !src.v_is_file() {
         return Err("Trashed note does not exist".to_string());
     }
 
@@ -2362,7 +2410,7 @@ pub fn restore_note(
 pub fn restore_notebook(vault_path: &str, trash_path: &str) -> Result<String, String> {
     let validated = ensure_trash_entry(vault_path, Path::new(trash_path))?;
     let src = validated.as_path();
-    if !src.is_dir() {
+    if !src.v_is_dir() {
         return Err("Trashed notebook does not exist".to_string());
     }
 
@@ -2395,7 +2443,7 @@ pub fn restore_notebook(vault_path: &str, trash_path: &str) -> Result<String, St
             if !canonical.starts_with(&vault) || canonical.starts_with(vault.join(".helixnotes")) {
                 return Err("Path must stay inside the active vault".to_string());
             }
-            if !canonical.is_dir() {
+            if !canonical.v_is_dir() {
                 return Err("Notebook destination parent is not a directory".to_string());
             }
         } else {
@@ -2414,7 +2462,7 @@ pub fn permanent_delete(vault_path: &str, path: &str) -> Result<(), String> {
     let validated = ensure_trash_entry(vault_path, Path::new(path))?;
     let p = validated.as_path();
     let parent = p.parent().map(|pp| pp.to_path_buf());
-    if p.is_dir() {
+    if p.v_is_dir() {
         fs::remove_dir_all(p).map_err(|e| e.to_string())?;
         if let Some(name) = p.file_name() {
             let sidecar = p.with_file_name(format!("{}.meta", name.to_string_lossy()));
@@ -2432,7 +2480,7 @@ pub fn permanent_delete(vault_path: &str, path: &str) -> Result<(), String> {
 
 pub fn empty_trash(vault_path: &str) -> Result<(), String> {
     let trash_dir = helixnotes_dir(vault_path).join("trash");
-    if trash_dir.exists() {
+    if trash_dir.v_exists() {
         fs::remove_dir_all(&trash_dir).map_err(|e| e.to_string())?;
         fs::create_dir_all(&trash_dir).map_err(|e| e.to_string())?;
     }
@@ -2441,7 +2489,7 @@ pub fn empty_trash(vault_path: &str) -> Result<(), String> {
 
 pub fn load_vault_state(vault_path: &str) -> Result<VaultState, String> {
     let state_path = helixnotes_dir(vault_path).join("state.json");
-    if state_path.exists() {
+    if state_path.v_exists() {
         let data = fs::read_to_string(&state_path).map_err(|e| e.to_string())?;
         serde_json::from_str(&data).map_err(|e| e.to_string())
     } else {
@@ -2463,7 +2511,7 @@ pub fn get_all_tags(vault_path: &str) -> Result<Vec<(String, usize)>, String> {
         .filter_map(|e| e.ok())
         .filter(|e| {
             let p = e.path();
-            p.is_file() && p.extension().and_then(|x| x.to_str()) == Some("md") && !is_hidden(p)
+            p.v_is_file() && p.extension().and_then(|x| x.to_str()) == Some("md") && !is_hidden(p)
         })
         .map(|e| e.path().to_path_buf())
         .collect();
@@ -2500,6 +2548,10 @@ pub fn save_attachment(vault_path: &str, name: &str, data: &[u8]) -> Result<Stri
     fs::create_dir_all(&attachments_dir).map_err(|e| e.to_string())?;
 
     let safe_name = sanitize_filename(name);
+    if crate::vfs::is_remote(&attachments_dir) {
+        let filename = write_new_unique(&attachments_dir, &safe_name, data)?;
+        return Ok(format!(".helixnotes/attachments/{filename}"));
+    }
     let mut temporary = tempfile::Builder::new()
         .prefix(".helixnotes-asset-")
         .tempfile_in(&attachments_dir)
@@ -2519,6 +2571,19 @@ pub fn save_attachment(vault_path: &str, name: &str, data: &[u8]) -> Result<Stri
             Err(error) if error.error.kind() == std::io::ErrorKind::AlreadyExists => {
                 temporary = error.file;
             }
+            Err(error) => return Err(error.to_string()),
+        }
+    }
+}
+
+/// Remote counterpart of persisting a temporary file under a fresh `<uuid>_<name>`: uploads the
+/// bytes straight to the server and returns the name used.
+fn write_new_unique(directory: &Path, name: &str, data: &[u8]) -> Result<String, String> {
+    loop {
+        let filename = format!("{}_{}", Uuid::new_v4(), name);
+        match crate::vfs::write_new(&directory.join(&filename), data) {
+            Ok(()) => return Ok(filename),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
             Err(error) => return Err(error.to_string()),
         }
     }
@@ -2546,7 +2611,7 @@ pub fn import_note(
 ) -> Result<NoteContent, String> {
     let source = canonicalize_path(Path::new(source_path), "source note")?;
     authorize(&source)?;
-    if !source.is_file() || source.extension().and_then(|ext| ext.to_str()) != Some("md") {
+    if !source.v_is_file() || source.extension().and_then(|ext| ext.to_str()) != Some("md") {
         return Err("Import source must be a Markdown file".into());
     }
     let source_root = canonicalize_path(source_root, "source attachment root")?;
@@ -2623,7 +2688,7 @@ pub fn import_note(
         }) {
             return Err("Hidden metadata is not imported as an attachment".into());
         }
-        if !target.is_file() {
+        if !target.v_is_file() {
             return Err("Attachment reference must point to a file".into());
         }
         targets.push((target, suffix.to_string()));
@@ -2651,37 +2716,48 @@ pub fn import_note(
                         .ok_or("Attachment has no filename")?
                         .to_string_lossy(),
                 );
-                let mut temporary = tempfile::Builder::new()
-                    .prefix(".helixnotes-import-")
-                    .tempfile_in(&attachments)
-                    .map_err(|error| error.to_string())?;
-                let mut file = fs::File::open(&target).map_err(|error| error.to_string())?;
-                let before = file.metadata().map_err(|error| error.to_string())?;
-                let bytes = std::io::copy(&mut file, temporary.as_file_mut())
-                    .map_err(|error| error.to_string())?;
-                let after = file.metadata().map_err(|error| error.to_string())?;
-                if bytes != before.len()
-                    || before.len() != after.len()
-                    || before.modified().ok() != after.modified().ok()
-                {
-                    return Err("An attachment changed while importing. Retry the import.".into());
-                }
-                temporary
-                    .as_file()
-                    .sync_all()
-                    .map_err(|error| error.to_string())?;
-                let filename = loop {
-                    let filename = format!("{}_{}", Uuid::new_v4(), name);
-                    let destination = attachments.join(&filename);
-                    match persist_without_replacing(temporary, &destination) {
-                        Ok(_) => {
-                            created.push(destination);
-                            break filename;
+                let filename = if crate::vfs::is_remote(&attachments) {
+                    let data = fs::read(&target).map_err(|error| error.to_string())?;
+                    let filename = write_new_unique(&attachments, &name, &data)?;
+                    created.push(attachments.join(&filename));
+                    filename
+                } else {
+                    let mut temporary = tempfile::Builder::new()
+                        .prefix(".helixnotes-import-")
+                        .tempfile_in(&attachments)
+                        .map_err(|error| error.to_string())?;
+                    let mut file = fs::File::open(&target).map_err(|error| error.to_string())?;
+                    let before = file.metadata().map_err(|error| error.to_string())?;
+                    let bytes = std::io::copy(&mut file, temporary.as_file_mut())
+                        .map_err(|error| error.to_string())?;
+                    let after = file.metadata().map_err(|error| error.to_string())?;
+                    if bytes != before.len()
+                        || before.len() != after.len()
+                        || before.modified().ok() != after.modified().ok()
+                    {
+                        return Err(
+                            "An attachment changed while importing. Retry the import.".into()
+                        );
+                    }
+                    temporary
+                        .as_file()
+                        .sync_all()
+                        .map_err(|error| error.to_string())?;
+                    loop {
+                        let filename = format!("{}_{}", Uuid::new_v4(), name);
+                        let destination = attachments.join(&filename);
+                        match persist_without_replacing(temporary, &destination) {
+                            Ok(_) => {
+                                created.push(destination);
+                                break filename;
+                            }
+                            Err(error)
+                                if error.error.kind() == std::io::ErrorKind::AlreadyExists =>
+                            {
+                                temporary = error.file
+                            }
+                            Err(error) => return Err(error.error.to_string()),
                         }
-                        Err(error) if error.error.kind() == std::io::ErrorKind::AlreadyExists => {
-                            temporary = error.file
-                        }
-                        Err(error) => return Err(error.error.to_string()),
                     }
                 };
                 let relative =
@@ -2711,33 +2787,52 @@ pub fn import_note(
         }
         rewritten.push_str(&raw[previous..]);
         let filename = source.file_name().ok_or("Source note has no filename")?;
-        let mut temporary = tempfile::Builder::new()
-            .prefix(".helixnotes-import-")
-            .tempfile_in(&directory)
-            .map_err(|error| error.to_string())?;
-        temporary
-            .write_all(rewritten.as_bytes())
-            .map_err(|error| error.to_string())?;
-        temporary
-            .as_file()
-            .sync_all()
-            .map_err(|error| error.to_string())?;
         let mut destination = directory.join(filename);
         let mut suffix = 2;
-        loop {
-            match persist_without_replacing(temporary, &destination) {
-                Ok(_) => break,
-                Err(error)
-                    if error.error.kind() == std::io::ErrorKind::AlreadyExists && suffix <= 100 =>
-                {
-                    temporary = error.file;
-                    destination = directory.join(format!(
-                        "{} ({suffix}).md",
-                        source.file_stem().unwrap_or_default().to_string_lossy()
-                    ));
-                    suffix += 1;
+        if crate::vfs::is_remote(&directory) {
+            loop {
+                match crate::vfs::write_new(&destination, rewritten.as_bytes()) {
+                    Ok(()) => break,
+                    Err(error)
+                        if error.kind() == std::io::ErrorKind::AlreadyExists && suffix <= 100 =>
+                    {
+                        destination = directory.join(format!(
+                            "{} ({suffix}).md",
+                            source.file_stem().unwrap_or_default().to_string_lossy()
+                        ));
+                        suffix += 1;
+                    }
+                    Err(error) => return Err(error.to_string()),
                 }
-                Err(error) => return Err(error.error.to_string()),
+            }
+        } else {
+            let mut temporary = tempfile::Builder::new()
+                .prefix(".helixnotes-import-")
+                .tempfile_in(&directory)
+                .map_err(|error| error.to_string())?;
+            temporary
+                .write_all(rewritten.as_bytes())
+                .map_err(|error| error.to_string())?;
+            temporary
+                .as_file()
+                .sync_all()
+                .map_err(|error| error.to_string())?;
+            loop {
+                match persist_without_replacing(temporary, &destination) {
+                    Ok(_) => break,
+                    Err(error)
+                        if error.error.kind() == std::io::ErrorKind::AlreadyExists
+                            && suffix <= 100 =>
+                    {
+                        temporary = error.file;
+                        destination = directory.join(format!(
+                            "{} ({suffix}).md",
+                            source.file_stem().unwrap_or_default().to_string_lossy()
+                        ));
+                        suffix += 1;
+                    }
+                    Err(error) => return Err(error.error.to_string()),
+                }
             }
         }
         let (meta, content) = frontmatter::parse_note(
@@ -3117,7 +3212,7 @@ fn move_note_with_quick_access(
 
 pub fn load_quick_access(vault_path: &str) -> Result<Vec<String>, String> {
     let qa_path = helixnotes_dir(vault_path).join("quick_access.json");
-    if qa_path.exists() {
+    if qa_path.v_exists() {
         let data = fs::read_to_string(&qa_path).map_err(|e| e.to_string())?;
         serde_json::from_str(&data).map_err(|e| e.to_string())
     } else {
@@ -3154,7 +3249,7 @@ pub fn get_note_switcher_titles(
     recent_paths: &[String],
 ) -> Result<Vec<NoteTitleEntry>, String> {
     let vault_root = Path::new(vault_path);
-    if !vault_root.is_dir() {
+    if !vault_root.v_is_dir() {
         return Err("Vault path does not exist".to_string());
     }
 
@@ -3178,7 +3273,7 @@ pub fn get_note_switcher_titles(
             });
         if !safe_relative
             || path.extension().and_then(|extension| extension.to_str()) != Some("md")
-            || !path.is_file()
+            || !path.v_is_file()
         {
             continue;
         }
@@ -3207,7 +3302,7 @@ pub fn get_quick_access_notes(vault_path: &str) -> Result<Vec<NoteEntry>, String
 
     for relative in &list {
         let full_path = vault_root.join(relative);
-        if full_path.exists() {
+        if full_path.v_exists() {
             if let Ok(entry) = read_note_entry_fast(&full_path, vault_root) {
                 notes.push(entry);
             }

@@ -4,7 +4,8 @@
 	import { open } from '@tauri-apps/plugin-dialog';
 	import { getCurrentWindow } from '@tauri-apps/api/window';
 	import { documentDir } from '@tauri-apps/api/path';
-	import { chooseExternalVault, completeWindowClose, getAppConfig, openVault, removeVault, restoreExternalVault } from '$lib/api';
+	import { chooseExternalVault, completeWindowClose, getAppConfig, openVault, removeVault, restoreExternalVault, sshConnect, sshPrivateMode, enableSshPrivateMode, disableSshPrivateMode, SshConnectError } from '$lib/api';
+	import { buildSshUri, isSshPath, parseSshPath, sshDisplayPath } from '$lib/utils/ssh';
 	import { appConfig, vaultReady } from '$lib/stores/app';
 	import { isAndroid, isIOS, isMobile } from '$lib/platform';
 	import type { VaultConfig } from '$lib/types';
@@ -127,6 +128,72 @@
 		}
 	}
 
+	// ── SSH vaults (desktop): nothing of the vault is stored on this computer ──
+	let sshOpen = $state(false);
+	let sshPrivate = $state<boolean | null>(null);
+	let sshHost = $state('');
+	let sshUser = $state('');
+	let sshPort = $state('');
+	let sshPath = $state('');
+	let sshSecret = $state('');
+	let sshNeedsSecret = $state(false);
+	let sshHostKey = $state<{ host: string; type: string; fingerprint: string } | null>(null);
+	let hasSshVault = $derived(recentVaults.some((vault) => isSshPath(vault.path)));
+	if (!isMobile) sshPrivateMode().then((value) => { sshPrivate = value; }).catch(() => { sshPrivate = false; });
+
+	function showSshForm(vault?: VaultConfig) {
+		const target = vault ? parseSshPath(vault.path) : null;
+		if (target) {
+			sshHost = target.host; sshUser = target.user; sshPort = target.port === 22 ? '' : String(target.port); sshPath = target.path;
+		}
+		sshSecret = ''; sshNeedsSecret = false; sshHostKey = null; error = '';
+		sshOpen = true;
+	}
+
+	function sshUri(): string {
+		const host = sshHost.trim();
+		// A whole address can be pasted in the server field.
+		if (/^ssh:\/\//i.test(host) || (!sshPath.trim() && /^[^\s/]+:.+/.test(host))) return host;
+		return buildSshUri({ user: sshUser, host, port: Number(sshPort) || null, path: sshPath.trim() || '~' });
+	}
+
+	async function connectSsh(trustFingerprint?: string) {
+		if (loading || !sshHost.trim()) return;
+		loading = true;
+		error = '';
+		try {
+			const path = await sshConnect(sshUri(), { password: sshSecret, trustFingerprint });
+			sshSecret = '';
+			$appConfig = await openVault(path);
+			$vaultReady = true;
+		} catch (e) {
+			sshHostKey = null;
+			const failure = e instanceof SshConnectError ? e.failure : null;
+			if (failure?.kind === 'host_key_unknown') {
+				sshHostKey = { host: failure.host, type: failure.key_type, fingerprint: failure.fingerprint };
+			} else if (failure?.kind === 'private_mode_required') {
+				sshPrivate = false;
+			} else {
+				if (failure?.kind === 'auth_failed' && failure.needs_secret) sshNeedsSecret = true;
+				error = String(e);
+			}
+		} finally {
+			loading = false;
+		}
+	}
+
+	async function switchPrivateMode(enable: boolean) {
+		loading = true;
+		error = '';
+		try {
+			// The picker holds no unsaved note, so the app can restart right away.
+			await (enable ? enableSshPrivateMode() : disableSshPrivateMode());
+		} catch (e) {
+			error = String(e);
+			loading = false;
+		}
+	}
+
 	async function pickExternalFolder() {
 		loading = true;
 		error = '';
@@ -144,6 +211,12 @@
 
 	async function openRecentVault(vault: VaultConfig) {
 		if (loading) return;
+		if (isSshPath(vault.path)) {
+			// Agent and key files first; the form only asks when the server wants more.
+			showSshForm(vault);
+			if (sshPrivate) await connectSsh();
+			return;
+		}
 		if (!isIOS || !vault.bookmark_id) {
 			await openSelectedVault(vault.path, true);
 			return;
@@ -275,6 +348,49 @@
 			{/if}
 		</button>
 
+		{#if !isMobile}
+			{#if !sshOpen}
+				<button class="btn-back" onclick={() => showSshForm()} disabled={loading}>{$ui("ssh.connect")}</button>
+			{:else}
+				<form class="ssh-form" onsubmit={(event) => { event.preventDefault(); void connectSsh(); }}>
+					<p class="ssh-note">{$ui("ssh.description")}</p>
+					{#if sshPrivate === false}
+						<p class="ssh-note">{$ui("ssh.privateRequired")}</p>
+						<button type="button" class="btn-primary" onclick={() => switchPrivateMode(true)} disabled={loading}>{$ui("ssh.enablePrivate")}</button>
+					{:else}
+						<label class="ssh-field"><span>{$ui("ssh.host")}</span>
+							<input type="text" bind:value={sshHost} placeholder={$ui("ssh.hostPlaceholder")} autocomplete="off" autocapitalize="off" spellcheck="false" disabled={loading} /></label>
+						<div class="ssh-row">
+							<label class="ssh-field"><span>{$ui("ssh.user")}</span>
+								<input type="text" bind:value={sshUser} autocomplete="off" autocapitalize="off" spellcheck="false" disabled={loading} /></label>
+							<label class="ssh-field ssh-port"><span>{$ui("ssh.port")}</span>
+								<input type="text" inputmode="numeric" bind:value={sshPort} placeholder="22" autocomplete="off" disabled={loading} /></label>
+						</div>
+						<label class="ssh-field"><span>{$ui("ssh.path")}</span>
+							<input type="text" bind:value={sshPath} placeholder="/home/user/notes" autocomplete="off" autocapitalize="off" spellcheck="false" disabled={loading} /></label>
+						{#if sshNeedsSecret}
+							<label class="ssh-field"><span>{$ui("ssh.secret")}</span>
+								<input type="password" bind:value={sshSecret} autocomplete="off" disabled={loading} /></label>
+							<p class="ssh-hint">{$ui("ssh.secretHint")}</p>
+						{/if}
+						{#if sshHostKey}
+							<div class="ssh-hostkey" role="alert">
+								<p>{$ui("ssh.hostKeyUnknown", { host: sshHostKey.host, type: sshHostKey.type })}</p>
+								<code>{sshHostKey.fingerprint}</code>
+								<button type="button" class="btn-primary" onclick={() => connectSsh(sshHostKey?.fingerprint)} disabled={loading}>{$ui("ssh.trust")}</button>
+							</div>
+						{:else}
+							<button type="submit" class="btn-primary" disabled={loading || !sshHost.trim()}>{loading ? $ui("ssh.connecting") : $ui("ssh.connectButton")}</button>
+						{/if}
+					{/if}
+					<button type="button" class="btn-back" onclick={() => { sshOpen = false; sshSecret = ''; }} disabled={loading}>{$ui("ssh.cancel")}</button>
+					{#if sshPrivate && !hasSshVault}
+						<button type="button" class="ssh-link" onclick={() => switchPrivateMode(false)} disabled={loading}>{$ui("ssh.disablePrivate")}</button>
+					{/if}
+				</form>
+			{/if}
+		{/if}
+
 		{#if isIOS}
 			<button class="btn-back" onclick={pickExternalFolder} disabled={loading}>
 				{$ui("ui.choose_folder_in_files")}
@@ -294,7 +410,7 @@
 					<div class="vault-row">
 						<button class="vault-item" class:current={isActiveVault(vault)} onclick={() => openRecentVault(vault)} disabled={loading}>
 							<span class="vault-name">{vault.name}{#if isActiveVault(vault)}<span class="vault-current-badge">{$ui("ui.current_4fc0e2")}</span>{/if}</span>
-							<span class="vault-path">{vault.bookmark_id ? $ui("ui.files", { value0: vault.path }) : vault.path}</span>
+							<span class="vault-path">{vault.bookmark_id ? $ui("ui.files", { value0: vault.path }) : sshDisplayPath(vault.path)}</span>
 						</button>
 						<button class="vault-remove" title={$ui("ui.remove_from_list")} aria-label={$ui("ui.remove_from_list")} onclick={() => forgetVault(vault)} disabled={loading}>
 							<svg width="12" height="12" viewBox="0 0 10 10">
@@ -433,6 +549,19 @@
 		background: var(--bg-hover);
 		color: var(--text-primary);
 	}
+
+	.ssh-form { display: flex; flex-direction: column; gap: 10px; margin-top: 16px; padding: 14px; border: 1px solid var(--border-color); border-radius: 8px; text-align: left; }
+	.ssh-form .btn-back { margin-top: 0; }
+	.ssh-note, .ssh-hint { margin: 0; color: var(--text-tertiary); font-size: 12px; line-height: 1.5; }
+	.ssh-row { display: flex; gap: 10px; }
+	.ssh-field { display: flex; flex: 1; min-width: 0; flex-direction: column; gap: 4px; font-size: 12px; color: var(--text-secondary); }
+	.ssh-port { flex: 0 0 76px; }
+	.ssh-field input { box-sizing: border-box; width: 100%; padding: 8px 10px; border: 1px solid var(--border-color); border-radius: 6px; background: var(--bg-secondary); color: var(--text-primary); font: inherit; font-size: 13px; }
+	.ssh-field input:focus-visible { outline: 2px solid var(--accent); outline-offset: -1px; }
+	.ssh-hostkey { display: flex; flex-direction: column; gap: 8px; font-size: 12px; line-height: 1.5; color: var(--text-secondary); }
+	.ssh-hostkey p { margin: 0; }
+	.ssh-hostkey code { padding: 8px; border-radius: 6px; background: var(--bg-tertiary); color: var(--text-primary); font-size: 12px; overflow-wrap: anywhere; user-select: text; }
+	.ssh-link { align-self: center; border: 0; background: none; color: var(--text-tertiary); font: inherit; font-size: 12px; text-decoration: underline; cursor: pointer; }
 
 	.recent {
 		margin-top: 32px;

@@ -4,6 +4,7 @@ use crate::state::AppState;
 use crate::types::*;
 use crate::vault::daily_template::DailyTemplate;
 use crate::vault::operations;
+use crate::vfs::VfsPathExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tauri::{AppHandle, Emitter, Manager, Runtime, State};
@@ -139,6 +140,13 @@ fn validate_vault_origin(
 }
 
 fn validate_vault_path(path: &str) -> Result<(), String> {
+    // An SSH vault path is rooted at `/` on every OS, which Windows does not call absolute.
+    if crate::vfs::is_remote(Path::new(path)) {
+        return match crate::vfs::remote_path::split(Path::new(path)) {
+            Some(_) => Ok(()),
+            None => Err("Invalid SSH vault path.".into()),
+        };
+    }
     if !Path::new(path).is_absolute() {
         return Err("Choose an absolute vault folder path.".into());
     }
@@ -153,12 +161,12 @@ fn validate_saved_vault(config: &AppConfig, path: &str) -> Result<(), String> {
     {
         return Err("This vault is no longer in the saved list. Reopen the vault menu.".into());
     }
-    if !Path::new(path).is_dir() {
+    if !Path::new(path).v_is_dir() {
         return Err("This vault folder is unavailable. Reconnect its storage or choose it again; it was not recreated.".into());
     }
     // An unmounted drive can leave an empty mount-point directory behind. Saved
     // vaults were already initialized; do not silently initialize that placeholder.
-    if !Path::new(path).join(".helixnotes/config.json").is_file() {
+    if !Path::new(path).join(".helixnotes/config.json").v_is_file() {
         return Err("This saved vault's metadata is unavailable. Reconnect its storage or explicitly choose the folder again.".into());
     }
     Ok(())
@@ -171,12 +179,22 @@ fn open_vault_path(
     external: Option<(String, String)>,
 ) -> Result<(std::sync::Arc<SearchIndex>, AppConfig), String> {
     validate_vault_path(&path)?;
+    let remote = crate::vfs::is_remote(Path::new(&path));
+    #[cfg(desktop)]
+    crate::vfs::commands::ensure_private_webview(Path::new(&path))?;
+    #[cfg(not(desktop))]
+    if remote {
+        return Err("SSH vaults are only available on desktop.".into());
+    }
     operations::ensure_vault_structure(&path)?;
 
     // Stage the search index and watcher before replacing the active runtime.
     let search = state.search_index_for_vault(&path)?;
 
-    asset_scope::allow_vault_assets(&app, Path::new(&path))?;
+    // SSH vault files are served from memory by the `ssh-asset` protocol, not from disk.
+    if !remote {
+        asset_scope::allow_vault_assets(&app, Path::new(&path))?;
+    }
     state.ensure_vault_watcher(&app, &path)?;
 
     // Update config. External vaults use the bookmark as their stable identity;
@@ -208,20 +226,28 @@ fn open_vault_path(
         .iter()
         .any(|vault| vault.bookmark_id.is_none() && vault.path == path)
     {
-        let name = std::path::Path::new(&path)
+        let folder = std::path::Path::new(&path)
             .file_name()
             .unwrap_or_default()
             .to_string_lossy()
             .to_string();
+        // Name the server too, so the same folder name on two machines stays distinguishable.
+        let name = match crate::vfs::remote_path::split(Path::new(&path)) {
+            Some((authority, remote_path)) if remote_path == "/" => authority.host,
+            Some((authority, _)) => format!("{folder} ({})", authority.host),
+            None => folder,
+        };
         next.vaults.push(VaultConfig {
             path: path.clone(),
             name,
             ..Default::default()
         });
     }
+    crate::vfs::set_active_vault(Some(&path));
     next.active_vault = Some(path);
     next.active_bookmark_id = active_bookmark_id;
     if let Err(error) = save_app_config(&next) {
+        crate::vfs::set_active_vault(config.active_vault.as_deref());
         drop(config);
         drop(search_slot);
         let _ = state.retain_vault_watchers();
@@ -484,6 +510,10 @@ fn remove_vault_path<R: Runtime>(
         next.active_bookmark_id = None;
     }
     save_app_config_to(&next, config_path)?;
+    crate::vfs::set_active_vault(next.active_vault.as_deref());
+    // Forgetting an SSH vault also closes its connection and drops the secrets held in memory.
+    #[cfg(desktop)]
+    crate::vfs::commands::release_unused_sessions(&next);
 
     #[cfg(target_os = "ios")]
     if let Some(id) = target_bookmark.as_deref() {
@@ -689,7 +719,7 @@ pub fn export_custom_theme(
     let export = serde_json::json!({ "version": 1, "themes": [theme] });
     let data = serde_json::to_string_pretty(&export).map_err(|e| e.to_string())?;
     ensure_scoped_path(&app, Path::new(&path))?;
-    std::fs::write(&path, data).map_err(|e| e.to_string())?;
+    crate::vfs::fs::write(&path, data).map_err(|e| e.to_string())?;
     Ok(())
 }
 
@@ -700,7 +730,7 @@ pub fn import_custom_themes(
     path: String,
 ) -> Result<Vec<crate::types::CustomTheme>, String> {
     ensure_scoped_path(&app, Path::new(&path))?;
-    let data = std::fs::read_to_string(&path).map_err(|e| e.to_string())?;
+    let data = crate::vfs::fs::read_to_string(&path).map_err(|e| e.to_string())?;
     let parsed: serde_json::Value = serde_json::from_str(&data).map_err(|e| e.to_string())?;
     let themes: Vec<crate::types::CustomTheme> =
         serde_json::from_value(parsed["themes"].clone())
@@ -955,15 +985,15 @@ pub async fn read_note<R: Runtime>(
 ) -> Result<NoteContent, String> {
     state.validate_vault(&vault_path)?;
     tauri::async_runtime::spawn_blocking(move || {
-        let vault = std::fs::canonicalize(&vault_path).map_err(|error| error.to_string())?;
-        let target = std::fs::canonicalize(&path).map_err(|error| error.to_string())?;
+        let vault = crate::vfs::fs::canonicalize(&vault_path).map_err(|error| error.to_string())?;
+        let target = crate::vfs::fs::canonicalize(&path).map_err(|error| error.to_string())?;
         if target.starts_with(vault) {
             // Keep vault/trash validation, even if app metadata was explicitly selected.
             return operations::read_note(&vault_path, &path);
         }
         // OS file-open requests, dialogs and drops grant this scope. Never grant it here.
         ensure_scoped_path(&app, &target)?;
-        if !target.is_file()
+        if !target.v_is_file()
             || target.extension().and_then(|extension| extension.to_str()) != Some("md")
         {
             return Err("Note path must point to a Markdown file".to_string());
@@ -985,8 +1015,8 @@ pub fn open_external_markdown<R: Runtime>(
     if !app.fs_scope().is_allowed(picked) {
         return Err("Path was not selected by the user".to_string());
     }
-    let target = std::fs::canonicalize(picked).map_err(|error| error.to_string())?;
-    if !target.is_file()
+    let target = crate::vfs::fs::canonicalize(picked).map_err(|error| error.to_string())?;
+    if !target.v_is_file()
         || target.extension().and_then(|extension| extension.to_str()) != Some("md")
     {
         return Err("Note path must point to a Markdown file".to_string());
@@ -1013,19 +1043,19 @@ pub async fn save_external_note<R: Runtime>(
     let save_guard = state.note_save.clone().lock_owned().await;
     tauri::async_runtime::spawn_blocking(move || {
         let _save_guard = save_guard;
-        let vault = std::fs::canonicalize(&vault_path).map_err(|error| error.to_string())?;
-        let target = std::fs::canonicalize(&path).map_err(|error| error.to_string())?;
+        let vault = crate::vfs::fs::canonicalize(&vault_path).map_err(|error| error.to_string())?;
+        let target = crate::vfs::fs::canonicalize(&path).map_err(|error| error.to_string())?;
         if target.starts_with(&vault) {
             return Err("Notes inside the vault are saved as vault notes".to_string());
         }
         // Same grant as read_note: only files the user opened from the OS or a dialog.
         ensure_scoped_path(&app, &target)?;
-        if !target.is_file()
+        if !target.v_is_file()
             || target.extension().and_then(|extension| extension.to_str()) != Some("md")
         {
             return Err("Note path must point to a Markdown file".to_string());
         }
-        let current = std::fs::read_to_string(&target).map_err(|error| error.to_string())?;
+        let current = crate::vfs::fs::read_to_string(&target).map_err(|error| error.to_string())?;
         if current != expected_raw {
             return Err(
                 "Save conflict: the file was modified outside HelixNotes since it was opened"
@@ -1380,7 +1410,7 @@ fn scan_all_note_titles(vault_path: &str) -> Result<Vec<NoteTitleEntry>, String>
     let vault = std::path::Path::new(vault_path);
     let hn_dir = operations::helixnotes_dir(vault_path);
 
-    let paths: Vec<PathBuf> = walkdir::WalkDir::new(vault)
+    let paths: Vec<PathBuf> = crate::vfs::WalkDir::new(vault)
         .into_iter()
         // Cross-platform exclusion (string "/.helixnotes/" checks miss Windows
         // backslash paths, which leaked .helixnotes/history snapshots in as dupes).
@@ -1389,7 +1419,7 @@ fn scan_all_note_titles(vault_path: &str) -> Result<Vec<NoteTitleEntry>, String>
         })
         .filter_map(|e| e.ok())
         .filter(|e| {
-            e.path().is_file() && e.path().extension().and_then(|x| x.to_str()) == Some("md")
+            e.path().v_is_file() && e.path().extension().and_then(|x| x.to_str()) == Some("md")
         })
         .map(|e| e.into_path())
         .collect();
@@ -1507,7 +1537,7 @@ fn scan_graph_data(vault_path: &str) -> Result<crate::types::GraphData, String> 
 
     // Collect every note path first. Cross-platform exclusion (string "/.helixnotes/" checks miss
     // Windows backslash paths; is_hidden also covers .stversions/.stfolder/.trash/.git).
-    let candidates: Vec<PathBuf> = walkdir::WalkDir::new(vault)
+    let candidates: Vec<PathBuf> = crate::vfs::WalkDir::new(vault)
         .into_iter()
         .filter_entry(|e| {
             e.depth() == 0 || (!operations::is_hidden(e.path()) && !e.path().starts_with(&hn_dir))
@@ -1515,7 +1545,7 @@ fn scan_graph_data(vault_path: &str) -> Result<crate::types::GraphData, String> 
         .filter_map(|e| e.ok())
         .filter(|entry| {
             let path = entry.path();
-            path.is_file()
+            path.v_is_file()
                 && path.extension().and_then(|e| e.to_str()) == Some("md")
                 // Skip Syncthing conflict files
                 && !path
@@ -1530,7 +1560,7 @@ fn scan_graph_data(vault_path: &str) -> Result<crate::types::GraphData, String> 
     let canonical: Vec<String> = candidates
         .par_iter()
         .map(|path| {
-            path.canonicalize()
+            path.v_canonicalize()
                 .unwrap_or_else(|_| path.clone())
                 .to_string_lossy()
                 .to_string()
@@ -1548,7 +1578,7 @@ fn scan_graph_data(vault_path: &str) -> Result<crate::types::GraphData, String> 
     let scanned: Vec<(String, Vec<String>)> = paths
         .par_iter()
         .map(|path| {
-            let raw = std::fs::read_to_string(path).unwrap_or_default();
+            let raw = crate::vfs::fs::read_to_string(path).unwrap_or_default();
             // Fast title extraction: scan for "title: " line in frontmatter without full YAML parse
             let title = extract_title_fast(&raw).unwrap_or_else(|| {
                 path.file_stem()
@@ -1728,7 +1758,7 @@ fn scan_tasks(
     Ok(vault_markdown_files(vault_path)
         .par_iter()
         .flat_map(|path| {
-            let Ok(raw) = std::fs::read_to_string(path) else {
+            let Ok(raw) = crate::vfs::fs::read_to_string(path) else {
                 return Vec::new();
             };
             if !include_hidden && crate::task_bulk::hides_tasks(&raw) {
@@ -1745,7 +1775,7 @@ fn scan_tasks(
 pub(crate) fn vault_markdown_files(vault_path: &str) -> Vec<PathBuf> {
     let vault = Path::new(vault_path);
     let hn_dir = operations::helixnotes_dir(vault_path);
-    let paths: Vec<PathBuf> = walkdir::WalkDir::new(vault)
+    let paths: Vec<PathBuf> = crate::vfs::WalkDir::new(vault)
         .into_iter()
         .filter_entry(|entry| {
             entry.depth() == 0
@@ -2672,7 +2702,8 @@ pub async fn read_clipboard_image() -> Result<Vec<u8>, String> {
 pub async fn copy_image_to_clipboard(app: AppHandle, path: String) -> Result<(), String> {
     ensure_readable_path(&app, Path::new(&path))?;
     tauri::async_runtime::spawn_blocking(move || {
-        let data = std::fs::read(&path).map_err(|e| format!("Failed to read image: {}", e))?;
+        let data =
+            crate::vfs::fs::read(&path).map_err(|e| format!("Failed to read image: {}", e))?;
         let img =
             image::load_from_memory(&data).map_err(|e| format!("Failed to decode image: {}", e))?;
         let rgba = img.to_rgba8();
@@ -3028,7 +3059,7 @@ fn scan_vault_stats(vault_path: &str) -> Result<VaultStats, String> {
     use rayon::prelude::*;
     let vault = Path::new(vault_path);
 
-    let paths: Vec<PathBuf> = walkdir::WalkDir::new(vault)
+    let paths: Vec<PathBuf> = crate::vfs::WalkDir::new(vault)
         .into_iter()
         .filter_entry(|entry| {
             if entry.depth() == 0 {
@@ -3061,7 +3092,7 @@ fn scan_vault_stats(vault_path: &str) -> Result<VaultStats, String> {
     let (total_notes, total_attachments, notes_size, attachments_size) = paths
         .par_iter()
         .map(|path| {
-            let size = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
+            let size = crate::vfs::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
             if path.extension().and_then(|e| e.to_str()) == Some("md") {
                 (1u64, 0u64, size, 0u64)
             } else {
@@ -3236,6 +3267,7 @@ pub fn import_obsidian(app: AppHandle) -> Result<(), String> {
             .clone()
             .ok_or("No active vault".to_string())?
     };
+    crate::vfs::ensure_local_vault(&vault_path, "Importing an Obsidian vault")?;
     // Fire-and-forget: return immediately, do work in background thread
     std::thread::spawn(move || {
         use tauri::Emitter;
@@ -3300,7 +3332,7 @@ pub struct OrphanAttachment {
 // When in doubt a file is KEPT: a leftover orphan is harmless, a wrong deletion is not.
 fn scan_orphaned_attachments(vault: &str) -> Result<Vec<(String, u64)>, String> {
     let attachments_dir = operations::helixnotes_dir(vault).join("attachments");
-    let entries = match std::fs::read_dir(&attachments_dir) {
+    let entries = match crate::vfs::fs::read_dir(&attachments_dir) {
         Ok(entries) => entries,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(error) => return Err(error.to_string()),
@@ -3309,7 +3341,7 @@ fn scan_orphaned_attachments(vault: &str) -> Result<Vec<(String, u64)>, String> 
     for entry in entries {
         let entry = entry.map_err(|e| e.to_string())?;
         let p = entry.path();
-        let metadata = p.metadata().map_err(|error| error.to_string())?;
+        let metadata = p.v_metadata().map_err(|error| error.to_string())?;
         if metadata.is_file() {
             let name = p
                 .file_name()
@@ -3339,20 +3371,20 @@ fn scan_orphaned_attachments(vault: &str) -> Result<Vec<(String, u64)>, String> 
             referenced[found.pattern().as_usize()] = true;
         }
     };
-    for entry in walkdir::WalkDir::new(vault) {
+    for entry in crate::vfs::WalkDir::new(vault) {
         let entry = entry.map_err(|error| error.to_string())?;
         let p = entry.path();
         if p.extension().and_then(|x| x.to_str()) == Some("md")
-            && p.metadata().map_err(|error| error.to_string())?.is_file()
+            && p.v_metadata().map_err(|error| error.to_string())?.is_file()
         {
-            let content = std::fs::read_to_string(p).map_err(|error| error.to_string())?;
+            let content = crate::vfs::fs::read_to_string(p).map_err(|error| error.to_string())?;
             scan_source(content);
         }
     }
     // Folder and tag icons live in attachments but are referenced here, not in notes. (#157)
     for mapping in ["notebook_icons.json", "tag_styles.json"] {
         let mapping_path = operations::helixnotes_dir(vault).join(mapping);
-        match std::fs::read_to_string(&mapping_path) {
+        match crate::vfs::fs::read_to_string(&mapping_path) {
             Ok(content) => {
                 let references = operations::attachment_metadata_references(mapping, &content)
                     .map_err(|error| format!("Invalid {mapping}: {error}"))?;
@@ -3430,7 +3462,7 @@ fn trash_orphaned_files(vault: &str, names: &[String]) -> Result<u32, String> {
         .collect();
     let attachments_dir = operations::helixnotes_dir(vault).join("attachments");
     let trash_dir = operations::helixnotes_dir(vault).join("trash");
-    std::fs::create_dir_all(&trash_dir).map_err(|e| e.to_string())?;
+    crate::vfs::fs::create_dir_all(&trash_dir).map_err(|e| e.to_string())?;
     let stamp = chrono::Utc::now().format("%Y%m%d%H%M%S%3f").to_string();
     let mut moved = 0u32;
     for (i, name) in names.iter().enumerate() {
@@ -3447,14 +3479,14 @@ fn trash_orphaned_files(vault: &str, names: &[String]) -> Result<u32, String> {
             continue;
         }
         let src = attachments_dir.join(name);
-        match src.metadata() {
+        match src.v_metadata() {
             Ok(metadata) if metadata.is_file() => {}
             Ok(_) => continue,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
             Err(error) => return Err(error.to_string()),
         }
         let dest = trash_dir.join(format!("{}_{}_attachment_{}", stamp, i, name));
-        std::fs::rename(&src, &dest).map_err(|error| error.to_string())?;
+        crate::vfs::fs::rename(&src, &dest).map_err(|error| error.to_string())?;
         moved += 1;
     }
     Ok(moved)
@@ -3744,15 +3776,15 @@ fn active_vault_path<R: Runtime>(app: &AppHandle<R>) -> Result<PathBuf, String> 
 
 fn path_is_in_active_vault<R: Runtime>(app: &AppHandle<R>, path: &Path) -> bool {
     let Ok(vault) = active_vault_path(app)
-        .and_then(|path| std::fs::canonicalize(path).map_err(|error| error.to_string()))
+        .and_then(|path| crate::vfs::fs::canonicalize(path).map_err(|error| error.to_string()))
     else {
         return false;
     };
-    let canonical = if path.exists() {
-        std::fs::canonicalize(path).ok()
+    let canonical = if path.v_exists() {
+        crate::vfs::fs::canonicalize(path).ok()
     } else {
         path.parent()
-            .and_then(|parent| std::fs::canonicalize(parent).ok())
+            .and_then(|parent| crate::vfs::fs::canonicalize(parent).ok())
     };
     canonical.is_some_and(|path| path.starts_with(vault))
 }
@@ -3769,7 +3801,7 @@ pub(crate) fn ensure_scoped_path<R: Runtime>(
 }
 
 fn ensure_readable_path<R: Runtime>(app: &AppHandle<R>, path: &Path) -> Result<(), String> {
-    if path.is_file() && (path_is_in_active_vault(app, path) || app.fs_scope().is_allowed(path)) {
+    if path.v_is_file() && (path_is_in_active_vault(app, path) || app.fs_scope().is_allowed(path)) {
         Ok(())
     } else {
         Err("File must be inside the active vault or selected by the user".to_string())
@@ -4170,6 +4202,8 @@ fn opens_with_default_application(path: &Path) -> bool {
 
 #[tauri::command]
 pub fn open_file(app: AppHandle, path: String) -> Result<(), String> {
+    // Another program can only open a file that exists on this computer.
+    crate::vfs::ensure_local_vault(&path, "Opening files in other programs")?;
     ensure_readable_path(&app, Path::new(&path))?;
     if opens_with_default_application(Path::new(&path)) {
         open_path_with_system(Path::new(&path))
@@ -4180,6 +4214,7 @@ pub fn open_file(app: AppHandle, path: String) -> Result<(), String> {
 
 #[tauri::command]
 pub fn reveal_file(app: AppHandle, path: String) -> Result<(), String> {
+    crate::vfs::ensure_local_vault(&path, "Showing files in the file manager")?;
     ensure_readable_path(&app, Path::new(&path))?;
     tauri_plugin_opener::reveal_item_in_dir(path).map_err(|error| error.to_string())
 }
@@ -4194,14 +4229,16 @@ pub fn open_url(url: String) -> Result<(), String> {
 pub fn copy_file_to(app: AppHandle, source: String, destination: String) -> Result<(), String> {
     ensure_readable_path(&app, Path::new(&source))?;
     ensure_writable_path(&app, Path::new(&destination))?;
-    std::fs::copy(&source, &destination).map_err(|e| format!("Failed to copy file: {}", e))?;
+    crate::vfs::fs::copy(&source, &destination)
+        .map_err(|e| format!("Failed to copy file: {}", e))?;
     Ok(())
 }
 
 #[tauri::command]
 pub fn write_bytes_to(app: AppHandle, destination: String, data: Vec<u8>) -> Result<(), String> {
     ensure_writable_path(&app, Path::new(&destination))?;
-    std::fs::write(&destination, &data).map_err(|e| format!("Failed to write file: {}", e))?;
+    crate::vfs::fs::write(&destination, &data)
+        .map_err(|e| format!("Failed to write file: {}", e))?;
     Ok(())
 }
 
@@ -4209,6 +4246,7 @@ pub fn write_bytes_to(app: AppHandle, destination: String, data: Vec<u8>) -> Res
 
 #[tauri::command]
 pub fn create_backup(app: AppHandle, vault_path: String) -> Result<(), String> {
+    crate::vfs::ensure_local_vault(&vault_path, "Local backup")?;
     let (backup_dir, include_attachments, max_count, bookmark_id) = {
         let state = app.state::<AppState>();
         state.validate_vault(&vault_path)?;
@@ -4300,6 +4338,7 @@ pub fn restore_backup(
     vault_path: String,
     backup_path: String,
 ) -> Result<(), String> {
+    crate::vfs::ensure_local_vault(&vault_path, "Local backup")?;
     let backup_dir = {
         let state = app.state::<AppState>();
         state.validate_vault(&vault_path)?;
@@ -4781,6 +4820,9 @@ pub fn test_sync_connection(app: AppHandle) -> Result<(), String> {
 #[tauri::command]
 pub fn sync_now(app: AppHandle) -> Result<(), String> {
     use std::sync::atomic::Ordering;
+    if crate::vfs::active_vault_is_remote() {
+        return Err("WebDAV sync is not available for SSH vaults.".into());
+    }
     // Guard against overlapping syncs (manual button + interval + on-change can collide).
     if app.state::<AppState>().syncing.swap(true, Ordering::SeqCst) {
         return Ok(()); // a sync is already running
@@ -4987,6 +5029,7 @@ pub async fn get_git_info(state: State<'_, AppState>) -> Result<crate::git_sync:
         .active_vault
         .clone()
         .ok_or("No active vault")?;
+    crate::vfs::ensure_local_vault(&vault, "Git sync")?;
     tauri::async_runtime::spawn_blocking(move || crate::git_sync::info(&vault))
         .await
         .map_err(|e| e.to_string())
@@ -4995,6 +5038,9 @@ pub async fn get_git_info(state: State<'_, AppState>) -> Result<crate::git_sync:
 #[tauri::command]
 pub fn git_sync_now(app: AppHandle) -> Result<(), String> {
     use std::sync::atomic::Ordering;
+    if crate::vfs::active_vault_is_remote() {
+        return Err("Git sync is not available for SSH vaults.".into());
+    }
     if app
         .state::<AppState>()
         .git_syncing
@@ -5219,7 +5265,7 @@ pub(crate) fn app_config_path() -> Result<std::path::PathBuf, String> {
     } else {
         return Err("Config directory not available yet".to_string());
     };
-    std::fs::create_dir_all(&app_dir).map_err(|e| e.to_string())?;
+    crate::vfs::fs::create_dir_all(&app_dir).map_err(|e| e.to_string())?;
     Ok(app_dir.join("config.json"))
 }
 
@@ -5240,7 +5286,7 @@ pub fn load_app_config() -> AppConfig {
 /// cannot be parsed is first copied aside: the defaults are saved over it on the next change, and
 /// it holds the vault list, sync credentials, API keys and custom themes.
 fn read_app_config(path: &Path) -> AppConfig {
-    let Ok(text) = std::fs::read_to_string(path) else {
+    let Ok(text) = crate::vfs::fs::read_to_string(path) else {
         return AppConfig::default();
     };
     match serde_json::from_str::<AppConfig>(&text) {
@@ -5260,13 +5306,13 @@ fn read_app_config(path: &Path) -> AppConfig {
 fn keep_unreadable_config(path: &Path, text: &str, reason: &str) {
     let Some(folder) = path.parent() else { return };
     // One copy per distinct content: loading again before anything is saved must not pile them up.
-    let already_kept = std::fs::read_dir(folder).is_ok_and(|entries| {
+    let already_kept = crate::vfs::fs::read_dir(folder).is_ok_and(|entries| {
         entries.flatten().any(|entry| {
             entry
                 .file_name()
                 .to_string_lossy()
                 .starts_with("config.unreadable-")
-                && std::fs::read_to_string(entry.path()).is_ok_and(|kept| kept == text)
+                && crate::vfs::fs::read_to_string(entry.path()).is_ok_and(|kept| kept == text)
         })
     });
     if already_kept {
@@ -5440,9 +5486,9 @@ pub fn get_install_type() -> String {
         "macos".to_string()
     } else if cfg!(target_os = "windows") {
         "windows".to_string()
-    } else if std::path::Path::new("/var/lib/dpkg/info/helix-notes.list").exists() {
+    } else if std::path::Path::new("/var/lib/dpkg/info/helix-notes.list").v_exists() {
         "deb".to_string()
-    } else if std::path::Path::new("/var/lib/pacman/local").exists()
+    } else if std::path::Path::new("/var/lib/pacman/local").v_exists()
         && ["helixnotes", "helixnotes-bin", "helixnotes-appimage-bin"]
             .iter()
             .any(|pkg| {

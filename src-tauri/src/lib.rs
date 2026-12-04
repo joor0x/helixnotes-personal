@@ -22,6 +22,7 @@ mod task_bulk;
 mod task_inbox;
 mod types;
 mod vault;
+mod vfs;
 
 use state::AppState;
 #[allow(unused_imports)]
@@ -50,6 +51,12 @@ pub fn run() {
     let config = commands::load_app_config();
     #[cfg(desktop)]
     let show_tray = config.show_tray_icon;
+    // Decided once per run: a webview cannot switch to a profile-less session later.
+    #[cfg(desktop)]
+    let private_webview = config.ssh_private_webview;
+    #[cfg(desktop)]
+    vfs::commands::set_private_webview(private_webview);
+    vfs::set_active_vault(config.active_vault.as_deref());
     let app_state = AppState::new(config);
 
     // Inject the compile-time platform so the frontend never sniffs the (sometimes
@@ -92,7 +99,9 @@ pub fn run() {
         })
         .setup(move |app| {
             #[cfg(desktop)]
-            portable::create_main_window(app.handle())?;
+            portable::create_main_window(app.handle(), private_webview)?;
+            #[cfg(desktop)]
+            vfs::commands::install_status_events(app.handle());
             #[cfg(desktop)]
             mcp::McpRuntime::install(app.handle());
             #[cfg(desktop)]
@@ -324,6 +333,16 @@ pub fn run() {
             commands::ack_pending_open_file,
             #[cfg(desktop)]
             commands::cancel_window_close,
+            #[cfg(desktop)]
+            vfs::commands::ssh_connect,
+            #[cfg(desktop)]
+            vfs::commands::ssh_connection_statuses,
+            #[cfg(desktop)]
+            vfs::commands::ssh_private_mode,
+            #[cfg(desktop)]
+            vfs::commands::enable_ssh_private_mode,
+            #[cfg(desktop)]
+            vfs::commands::disable_ssh_private_mode,
         ])
         .register_asynchronous_uri_scheme_protocol("imgproxy", |_ctx, request, responder| {
             let path = request.uri().path().to_string();
@@ -347,6 +366,18 @@ pub fn run() {
                 responder.respond(response.expect("valid image proxy response"));
             });
         });
+
+    // Images and attachments of an SSH vault: fetched over SFTP into memory, never to disk.
+    #[cfg(desktop)]
+    {
+        builder = builder.register_asynchronous_uri_scheme_protocol(
+            vfs::asset::SCHEME,
+            |context, request, responder| {
+                let app = context.app_handle().clone();
+                std::thread::spawn(move || responder.respond(vfs::asset::respond(&app, &request)));
+            },
+        );
+    }
 
     #[cfg(desktop)]
     {
@@ -432,7 +463,7 @@ pub fn run() {
     #[allow(unused_mut)]
     let mut context = tauri::generate_context!();
     #[cfg(desktop)]
-    portable::defer_main_window(&mut context);
+    portable::defer_main_window(&mut context, private_webview);
     let app = builder
         .build(context)
         .expect("error while building tauri application");

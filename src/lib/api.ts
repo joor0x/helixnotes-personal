@@ -27,11 +27,55 @@ import type {
   ToolbarLayout,
   PendingOpenFile,
 } from "./types";
+import type { SshConnectFailure, SshConnectionStatus } from "./types";
+import { sshPathToUri } from "./utils/ssh.ts";
 
 // Activation returns the committed configuration in the same IPC response. A second
 // config read must not fail after the native vault has already changed.
 export async function openVault(path: string, options: { existing?: boolean; expected?: VaultIdentity } = {}): Promise<AppConfig> {
+  // An SSH vault needs its connection first. Nothing is asked here: agent and key files only.
+  const uri = sshPathToUri(path);
+  if (uri) await sshConnect(uri);
   return invoke("open_vault", { path, requireExisting: options.existing ?? false, expected: options.expected ?? null });
+}
+
+/** Why an SSH connection failed, with what the interface needs to ask the user next. */
+export class SshConnectError extends Error {
+  failure: SshConnectFailure;
+  constructor(failure: SshConnectFailure) {
+    super(failure.message);
+    this.failure = failure;
+  }
+  toString() {
+    return this.message;
+  }
+}
+
+/** Connects to the server and returns the vault path to pass to `openVault`. */
+export async function sshConnect(uri: string, options: { password?: string; trustFingerprint?: string } = {}): Promise<string> {
+  try {
+    return await invoke<string>("ssh_connect", { uri, password: options.password || null, trustFingerprint: options.trustFingerprint ?? null });
+  } catch (error) {
+    if (error && typeof error === "object" && "kind" in error) throw new SshConnectError(error as SshConnectFailure);
+    throw new SshConnectError({ kind: "other", message: String(error) });
+  }
+}
+
+export async function sshConnectionStatuses(): Promise<SshConnectionStatus[]> {
+  return invoke("ssh_connection_statuses");
+}
+
+export async function sshPrivateMode(): Promise<boolean> {
+  return invoke("ssh_private_mode");
+}
+
+/** Restarts the app with a webview that keeps nothing on disk. Never returns. */
+export async function enableSshPrivateMode(): Promise<void> {
+  return invoke("enable_ssh_private_mode");
+}
+
+export async function disableSshPrivateMode(): Promise<void> {
+  return invoke("disable_ssh_private_mode");
 }
 
 export async function chooseExternalVault(): Promise<AppConfig | null> {

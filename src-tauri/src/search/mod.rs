@@ -1,10 +1,11 @@
 use crate::types::{SearchMatch, SearchPage, SearchResult, SearchTarget, SearchTargetField};
 use crate::vault::frontmatter;
 use crate::vault::operations::helixnotes_dir;
+use crate::vfs::fs;
+use crate::vfs::WalkDir;
 use parking_lot::{Condvar, Mutex};
 use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
-use std::fs;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, UNIX_EPOCH};
@@ -19,7 +20,6 @@ use tantivy::tokenizer::{LowerCaser, TextAnalyzer, Token, TokenStream, Tokenizer
 use tantivy::{
     DocId, Index, IndexReader, IndexWriter, ReloadPolicy, SegmentReader, TantivyDocument, Term,
 };
-use walkdir::WalkDir;
 
 /// Bumped whenever the index schema or tokenizer changes, so the on-disk index is
 /// wiped and rebuilt once on the next vault open (the index is derived from the
@@ -345,7 +345,10 @@ struct FileStamp {
 
 impl FileStamp {
     fn read(path: &Path) -> std::io::Result<Self> {
-        let metadata = fs::metadata(path)?;
+        Self::from_metadata(&fs::metadata(path)?)
+    }
+
+    fn from_metadata(metadata: &crate::vfs::Metadata) -> std::io::Result<Self> {
         let modified = metadata.modified()?;
         let (duration, sign) = match modified.duration_since(UNIX_EPOCH) {
             Ok(duration) => (duration, 1),
@@ -450,8 +453,12 @@ impl SearchIndex {
             let dir = RamDirectory::create();
             Index::open_or_create(dir, schema.clone()).map_err(|e| e.to_string())?
         };
+        // An SSH vault keeps its index in memory: nothing derived from its notes may reach the
+        // local disk. It is rebuilt from the server each time the vault is opened.
         #[cfg(desktop)]
-        let index = {
+        let index = if crate::vfs::is_remote(Path::new(vault_path)) {
+            Index::create_in_ram(schema.clone())
+        } else {
             let base = vault_index_base(vault_path)
                 .unwrap_or_else(|| helixnotes_dir(vault_path).join("search_index"));
             let index_dir = base.join("index");
@@ -561,7 +568,9 @@ impl SearchIndex {
         self.commit(writer)
     }
 
-    fn vault_entries(vault_path: &str) -> impl Iterator<Item = walkdir::Result<walkdir::DirEntry>> {
+    fn vault_entries(
+        vault_path: &str,
+    ) -> impl Iterator<Item = std::io::Result<crate::vfs::WalkEntry>> {
         let root = Path::new(vault_path).to_path_buf();
         WalkDir::new(vault_path)
             .into_iter()
@@ -575,7 +584,7 @@ impl SearchIndex {
             })
     }
 
-    fn is_note(entry: &walkdir::DirEntry) -> bool {
+    fn is_note(entry: &crate::vfs::WalkEntry) -> bool {
         entry.file_type().is_file()
             && entry.path().extension().and_then(|ext| ext.to_str()) == Some("md")
     }
@@ -708,7 +717,11 @@ impl SearchIndex {
             }
             let path = entry.path().to_string_lossy();
             let previous = indexed.remove(path.as_ref());
-            match FileStamp::read(entry.path()) {
+            // A remote listing already carries the metadata, which saves a round trip per note.
+            match entry
+                .metadata()
+                .and_then(|metadata| FileStamp::from_metadata(&metadata))
+            {
                 Ok(stamp) if previous == Some(stamp) => continue,
                 Ok(_) => {}
                 Err(error) => {

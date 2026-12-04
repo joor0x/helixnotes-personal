@@ -30,7 +30,7 @@
 	import { getNotebooks, getAllTags, createNotebook, deleteNotebook, renameNotebook, moveNotebook, getNotebookIcons, setNotebookIcon, getTagStyles, importNotebookIcon, getQuickAccess, addQuickAccess, removeQuickAccess, emptyTrash, moveNote, deleteNote, countRootNotes, type OrganizeChange } from '$lib/api';
 	import { open as openDialog } from '@tauri-apps/plugin-dialog';
 	import { readFile } from '@tauri-apps/plugin-fs';
-	import { convertFileSrc } from '@tauri-apps/api/core';
+	import { fileSrc } from '$lib/utils/file-src';
 	import type { NotebookEntry } from '$lib/types';
 	import { isMobile } from '$lib/platform';
 	import { decodeNoteDragPaths } from '$lib/utils/note-drag';
@@ -745,7 +745,7 @@
 		if (!iconPath || iconPath.startsWith('builtin:')) return null;
 		const vaultRoot = $appConfig?.active_vault;
 		if (!vaultRoot) return null;
-		return convertFileSrc(`${vaultRoot}/${iconPath}`);
+		return fileSrc(`${vaultRoot}/${iconPath}`);
 	}
 
 	function clampMenu(x: number, y: number, menuWidth = 220, menuHeight = 300): { x: number; y: number } {

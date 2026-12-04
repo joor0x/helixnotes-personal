@@ -1,5 +1,6 @@
 //! A vault-owned Markdown template, deliberately outside the note/task/search tree.
-use std::fs;
+use crate::vfs::fs;
+use crate::vfs::VfsPathExt;
 use std::io::Read;
 use std::path::PathBuf;
 
@@ -42,7 +43,7 @@ pub fn is_enabled(raw: &str) -> bool {
 
 fn path(vault: &str, create_parent: bool) -> Result<Option<PathBuf>, String> {
     let root = fs::canonicalize(vault).map_err(|e| format!("Invalid vault: {e}"))?;
-    if !root.is_dir() {
+    if !root.v_is_dir() {
         return Err("Vault is not a directory".into());
     }
     let parent = root.join(".helixnotes");

@@ -193,7 +193,7 @@ fn guide_path(vault_path: &str) -> std::path::PathBuf {
 
 /// A missing or unreadable guide is simply written again.
 fn load_guide(vault_path: &str) -> Guide {
-    std::fs::read_to_string(guide_path(vault_path))
+    crate::vfs::fs::read_to_string(guide_path(vault_path))
         .ok()
         .and_then(|data| serde_json::from_str(&data).ok())
         .unwrap_or_default()
@@ -202,7 +202,7 @@ fn load_guide(vault_path: &str) -> Guide {
 fn save_guide(vault_path: &str, guide: &Guide) -> Result<(), String> {
     let path = guide_path(vault_path);
     if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir).map_err(|error| error.to_string())?;
+        crate::vfs::fs::create_dir_all(dir).map_err(|error| error.to_string())?;
     }
     let data = serde_json::to_vec_pretty(guide).map_err(|error| error.to_string())?;
     operations::replace_file_atomically(&path, &data)

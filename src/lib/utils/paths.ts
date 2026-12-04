@@ -34,7 +34,7 @@ export function normalizeLocalAssetPath(path: string): string {
 }
 
 export function assetUrlToLocalPath(source: string): string | null {
-	if (!source.startsWith('asset:') && !source.startsWith('http://asset.localhost') && !source.startsWith('https://asset.localhost')) {
+	if (!/^(?:asset:|ssh-asset:|https?:\/\/asset\.localhost|http:\/\/ssh-asset\.localhost)/.test(source)) {
 		return null;
 	}
 	try {

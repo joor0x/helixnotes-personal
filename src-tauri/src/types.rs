@@ -237,6 +237,10 @@ pub struct AppConfig {
     pub active_vault: Option<String>,
     #[serde(default)]
     pub active_bookmark_id: Option<String>,
+    /// Start the webview without a profile on disk. Required to open SSH vaults, whose content
+    /// must never be stored on this computer.
+    #[serde(default)]
+    pub ssh_private_webview: bool,
     pub theme: String,
     /// Device-local interface preference; never written into vault data.
     pub language: String,
@@ -458,6 +462,7 @@ impl Default for AppConfig {
             vaults: Vec::new(),
             active_vault: None,
             active_bookmark_id: None,
+            ssh_private_webview: false,
             theme: "system".to_string(),
             language: "system".to_string(),
             system_light_theme: default_system_light_theme(),
