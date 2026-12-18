@@ -1,0 +1,134 @@
+{
+  "name": "helixnotes-vscode",
+  "displayName": "HelixNotes Tasks & Habits",
+  "description": "The HelixNotes task agenda, quick add and habit tracker for a notes vault opened in VS Code or VSCodium.",
+  "version": "0.1.0",
+  "private": true,
+  "publisher": "helixnotes",
+  "license": "AGPL-3.0-or-later",
+  "engines": { "vscode": "^1.85.0" },
+  "categories": ["Other"],
+  "keywords": ["helixnotes", "markdown", "tasks", "habits", "notes"],
+  "type": "module",
+  "main": "./dist/extension.cjs",
+  "l10n": "./l10n",
+  "activationEvents": ["onStartupFinished"],
+  "scripts": {
+    "build": "node build.mjs",
+    "watch": "node build.mjs --watch",
+    "typecheck": "tsc --noEmit -p .",
+    "test": "node --test tests/*.test.mjs",
+    "test:integration": "node build.mjs && node tests/integration/run.mjs",
+    "package": "node build.mjs && cp ../../LICENSE LICENSE && pnpm dlx @vscode/vsce@3.9.1 package --no-dependencies --allow-missing-repository --out helixnotes-vscode.vsix"
+  },
+  "devDependencies": {
+    "@types/vscode": "1.85.0",
+    "esbuild": "0.28.2",
+    "typescript": "5.9.3"
+  },
+  "contributes": {
+    "viewsContainers": {
+      "activitybar": [
+        { "id": "helixnotes", "title": "HelixNotes", "icon": "media/icon.svg" }
+      ]
+    },
+    "views": {
+      "helixnotes": [
+        { "id": "helixnotes.tasks", "name": "%view.tasks%", "icon": "media/icon.svg" },
+        { "id": "helixnotes.habits", "name": "%view.habits%", "type": "webview", "icon": "media/icon.svg", "when": "workspaceFolderCount > 0" }
+      ]
+    },
+    "viewsWelcome": [
+      { "view": "helixnotes.tasks", "contents": "%welcome.noFolder%", "when": "workspaceFolderCount == 0" },
+      { "view": "helixnotes.tasks", "contents": "%welcome.noTasks%", "when": "workspaceFolderCount > 0" }
+    ],
+    "commands": [
+      { "command": "helixnotes.addTask", "title": "%cmd.addTask%", "category": "HelixNotes", "icon": "$(add)" },
+      { "command": "helixnotes.addTaskToNote", "title": "%cmd.addTaskToNote%", "category": "HelixNotes" },
+      { "command": "helixnotes.toggleTaskAtCursor", "title": "%cmd.toggleTaskAtCursor%", "category": "HelixNotes" },
+      { "command": "helixnotes.openInbox", "title": "%cmd.openInbox%", "category": "HelixNotes", "icon": "$(inbox)" },
+      { "command": "helixnotes.refresh", "title": "%cmd.refresh%", "category": "HelixNotes", "icon": "$(refresh)" },
+      { "command": "helixnotes.showCompleted", "title": "%cmd.showCompleted%", "category": "HelixNotes", "icon": "$(eye-closed)" },
+      { "command": "helixnotes.hideCompleted", "title": "%cmd.hideCompleted%", "category": "HelixNotes", "icon": "$(eye)" },
+      { "command": "helixnotes.groupByNote", "title": "%cmd.groupByNote%", "category": "HelixNotes", "icon": "$(list-tree)" },
+      { "command": "helixnotes.groupByDay", "title": "%cmd.groupByDay%", "category": "HelixNotes", "icon": "$(calendar)" },
+      { "command": "helixnotes.filterByTag", "title": "%cmd.filterByTag%", "category": "HelixNotes", "icon": "$(tag)" },
+      { "command": "helixnotes.task.open", "title": "%cmd.task.open%", "category": "HelixNotes" },
+      { "command": "helixnotes.task.toggle", "title": "%cmd.task.toggle%", "category": "HelixNotes", "icon": "$(check)" },
+      { "command": "helixnotes.task.setDue", "title": "%cmd.task.setDue%", "category": "HelixNotes", "icon": "$(calendar)" },
+      { "command": "helixnotes.task.setPriority", "title": "%cmd.task.setPriority%", "category": "HelixNotes", "icon": "$(flag)" },
+      { "command": "helixnotes.task.setRepeat", "title": "%cmd.task.setRepeat%", "category": "HelixNotes", "icon": "$(sync)" },
+      { "command": "helixnotes.task.setRemind", "title": "%cmd.task.setRemind%", "category": "HelixNotes", "icon": "$(bell)" },
+      { "command": "helixnotes.habits.new", "title": "%cmd.habits.new%", "category": "HelixNotes", "icon": "$(add)" },
+      { "command": "helixnotes.habits.checkToday", "title": "%cmd.habits.checkToday%", "category": "HelixNotes", "icon": "$(checklist)" },
+      { "command": "helixnotes.habits.setFolder", "title": "%cmd.habits.setFolder%", "category": "HelixNotes", "icon": "$(folder)" },
+      { "command": "helixnotes.habits.openPanel", "title": "%cmd.habits.openPanel%", "category": "HelixNotes", "icon": "$(link-external)" }
+    ],
+    "menus": {
+      "view/title": [
+        { "command": "helixnotes.addTask", "when": "view == helixnotes.tasks", "group": "navigation@1" },
+        { "command": "helixnotes.filterByTag", "when": "view == helixnotes.tasks", "group": "navigation@2" },
+        { "command": "helixnotes.groupByNote", "when": "view == helixnotes.tasks && helixnotes.grouping != note", "group": "navigation@3" },
+        { "command": "helixnotes.groupByDay", "when": "view == helixnotes.tasks && helixnotes.grouping == note", "group": "navigation@3" },
+        { "command": "helixnotes.showCompleted", "when": "view == helixnotes.tasks && !helixnotes.showCompleted", "group": "navigation@4" },
+        { "command": "helixnotes.hideCompleted", "when": "view == helixnotes.tasks && helixnotes.showCompleted", "group": "navigation@4" },
+        { "command": "helixnotes.refresh", "when": "view == helixnotes.tasks", "group": "navigation@5" },
+        { "command": "helixnotes.openInbox", "when": "view == helixnotes.tasks", "group": "1_inbox" },
+        { "command": "helixnotes.habits.new", "when": "view == helixnotes.habits", "group": "navigation@1" },
+        { "command": "helixnotes.habits.checkToday", "when": "view == helixnotes.habits", "group": "navigation@2" },
+        { "command": "helixnotes.habits.openPanel", "when": "view == helixnotes.habits", "group": "navigation@3" },
+        { "command": "helixnotes.habits.setFolder", "when": "view == helixnotes.habits", "group": "1_config" }
+      ],
+      "view/item/context": [
+        { "command": "helixnotes.task.setDue", "when": "view == helixnotes.tasks && viewItem == task", "group": "inline@1" },
+        { "command": "helixnotes.task.setPriority", "when": "view == helixnotes.tasks && viewItem == task", "group": "inline@2" },
+        { "command": "helixnotes.task.toggle", "when": "view == helixnotes.tasks && viewItem == task", "group": "1_task@1" },
+        { "command": "helixnotes.task.open", "when": "view == helixnotes.tasks && viewItem == task", "group": "1_task@2" },
+        { "command": "helixnotes.task.setDue", "when": "view == helixnotes.tasks && viewItem == task", "group": "2_schedule@1" },
+        { "command": "helixnotes.task.setRemind", "when": "view == helixnotes.tasks && viewItem == task", "group": "2_schedule@2" },
+        { "command": "helixnotes.task.setRepeat", "when": "view == helixnotes.tasks && viewItem == task", "group": "2_schedule@3" },
+        { "command": "helixnotes.task.setPriority", "when": "view == helixnotes.tasks && viewItem == task", "group": "2_schedule@4" }
+      ],
+      "commandPalette": [
+        { "command": "helixnotes.task.open", "when": "false" },
+        { "command": "helixnotes.task.toggle", "when": "false" },
+        { "command": "helixnotes.task.setDue", "when": "false" },
+        { "command": "helixnotes.task.setPriority", "when": "false" },
+        { "command": "helixnotes.task.setRepeat", "when": "false" },
+        { "command": "helixnotes.task.setRemind", "when": "false" },
+        { "command": "helixnotes.showCompleted", "when": "!helixnotes.showCompleted" },
+        { "command": "helixnotes.hideCompleted", "when": "helixnotes.showCompleted" },
+        { "command": "helixnotes.addTaskToNote", "when": "editorLangId == markdown" },
+        { "command": "helixnotes.toggleTaskAtCursor", "when": "editorLangId == markdown" }
+      ]
+    },
+    "keybindings": [
+      { "command": "helixnotes.addTask", "key": "ctrl+alt+shift+t", "mac": "cmd+alt+shift+t" },
+      { "command": "helixnotes.toggleTaskAtCursor", "key": "ctrl+alt+enter", "mac": "cmd+alt+enter", "when": "editorTextFocus && editorLangId == markdown" }
+    ],
+    "configuration": {
+      "title": "HelixNotes",
+      "properties": {
+        "helixnotes.tasksInbox": {
+          "type": "string",
+          "default": "",
+          "scope": "resource",
+          "markdownDescription": "%config.tasksInbox%"
+        },
+        "helixnotes.habitsFolder": {
+          "type": "string",
+          "default": "",
+          "scope": "resource",
+          "markdownDescription": "%config.habitsFolder%"
+        },
+        "helixnotes.exclude": {
+          "type": "array",
+          "items": { "type": "string" },
+          "default": [],
+          "scope": "resource",
+          "markdownDescription": "%config.exclude%"
+        }
+      }
+    }
+  }
+}
