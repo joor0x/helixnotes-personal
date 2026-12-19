@@ -49,11 +49,15 @@ Fork releases: [github.com/joor0x/helixnotes-personal/releases](https://github.c
 | Windows | `HelixNotes_<version>_windows_x64_portable.zip` from the releases page. Unzip and run `HelixNotes.exe`; it is [portable](docs/fork-build.md#portable-mode-windows-and-linux). Needs the WebView2 runtime (included in Windows 11 and current Windows 10). |
 | Linux | `HelixNotes_<version>_amd64.deb` (Debian, Ubuntu 22.04+, Mint) or `HelixNotes_<version>_amd64.AppImage` from the releases page. Or build them: `pnpm fork:build:linux` ([details](docs/fork-build.md#linux)). |
 | Linux (Nix) | `nix build github:joor0x/helixnotes-personal`, or use the flake below. |
-| Android | Build and sign the APK: `pnpm fork:build:android` ([details](docs/fork-build.md#android)). |
+| Android | Install `HelixNotes_<version>_android_arm64.apk` from the releases page, or build it with `pnpm fork:build:android` ([details](docs/fork-build.md#android)). |
 | macOS | Not built or tested for this fork. |
 
-Fork builds have the in-app updater turned off, so they never replace themselves with the
-upstream release. Update by installing a newer fork build over the old one.
+Signed release AppImages offer updates from this fork in **Settings → Updates**
+when run outside portable mode.
+Install the first signed release AppImage manually to enable that channel. For Android,
+add `https://github.com/joor0x/helixnotes-personal` to [Obtainium](https://github.com/ImranR98/Obtainium)
+to track the signed APK. The `.deb` and portable Windows ZIP can be updated by installing
+the new package from GitHub Releases.
 
 On Android the fork uses upstream's application ID: uninstall the official HelixNotes APK
 before installing it (vaults in shared storage are kept).
@@ -92,11 +96,9 @@ In `configuration.nix`:
 
 ## Releasing a new version
 
-1. **Choose the version.** Fork releases use the version of the upstream base, as
-   `fork-v<version>` (for example `fork-v1.3.8`). For a second release on the same base,
-   add a suffix: `fork-v1.3.8-2`.
-2. **Bump the version** if the upstream base changed (after merging `upstream/main`).
-   It lives in three files, which must match:
+1. **Choose a new version.** Use a higher `MAJOR.MINOR.PATCH` for every release of
+   the fork and tag it as `fork-v<version>`, for example `fork-v1.3.9`.
+2. **Set the same version** in these three files:
    - `package.json` → `"version"`
    - `src-tauri/tauri.conf.json` → `"version"`
    - `src-tauri/Cargo.toml` → `version` (then run `cargo check --manifest-path src-tauri/Cargo.toml` to update `Cargo.lock`)
@@ -104,23 +106,16 @@ In `configuration.nix`:
    ```bash
    pnpm verify
    ```
-4. **Tag and push:**
+4. **Tag and push** once the [release signing keys](docs/fork-build.md#github-actions-release-signing)
+   are configured:
    ```bash
-   git tag fork-v1.3.8
-   git push origin main fork-v1.3.8
+   git tag fork-v1.3.9
+   git push origin main fork-v1.3.9
    ```
    The [`Fork builds`](.github/workflows/fork-builds.yml) workflow builds the Windows
-   portable zip, the `.deb` and the AppImage, then creates the GitHub release for the tag
-   with all three attached and notes generated from the commits. Follow it with
+   portable ZIP, the `.deb`, the signed AppImage and the signed Android APK.
+   It publishes them together with the AppImage update manifest. Follow it with
    `gh run watch`.
-5. **Attach the Android APK** built locally, once the release exists (see
-   [docs/fork-build.md](docs/fork-build.md#android)):
-   ```bash
-   pnpm fork:build:android
-   gh release upload fork-v1.3.8 \
-     src-tauri/gen/android/app/build/outputs/apk/universal/release/app-universal-release.apk
-   ```
-   Sign the APK with the same keystore every time, or installed copies cannot be updated.
 
 Upstream releases and its own download options: [gitlab.com/ArkHost/HelixNotes/-/releases](https://gitlab.com/ArkHost/HelixNotes/-/releases)
 

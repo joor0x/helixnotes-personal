@@ -5461,10 +5461,22 @@ pub fn is_mobile_platform() -> bool {
 }
 
 #[tauri::command]
-pub fn get_install_type() -> String {
+pub fn get_install_type(app: AppHandle) -> String {
+    if cfg!(target_os = "android") && app.config().plugins.0.contains_key("fork") {
+        return "fork-android".to_string();
+    }
+
     // Build-time override for distro packagers (e.g. Solus): build with
     // HELIXNOTES_INSTALL_TYPE=solus to report that type and suppress the in-app updater.
     if let Some(forced) = option_env!("HELIXNOTES_INSTALL_TYPE") {
+        if forced == "fork-appimage" {
+            return if std::env::var_os("APPIMAGE").is_some() && !crate::portable::is_active() {
+                "appimage"
+            } else {
+                "fork"
+            }
+            .to_string();
+        }
         if !forced.is_empty() {
             return forced.to_string();
         }

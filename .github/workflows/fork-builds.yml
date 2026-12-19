@@ -1,8 +1,7 @@
 name: Fork builds
 
-# Builds the fork's packages: a portable Windows zip (no installer, all state in a data\ folder next to
-# HelixNotes.exe) and Linux .deb and AppImage packages. Every run (pushes to main, pull requests, manual
-# runs) uploads them as workflow artifacts; a fork-v* tag also publishes them all in one GitHub release.
+# Builds Windows and Linux artifacts. A fork-v* tag also signs the AppImage and Android APK
+# and publishes all packages together with the AppImage update manifest.
 
 on:
   workflow_dispatch:
@@ -12,14 +11,27 @@ on:
   pull_request:
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: fork-builds-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      version_code: ${{ steps.version.outputs.version_code }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Validate the release version
+        id: version
+        if: startsWith(github.ref, 'refs/tags/fork-v')
+        run: node packaging/updater/fork-release.mjs validate "$GITHUB_REF_NAME" >> "$GITHUB_OUTPUT"
+
   windows-portable:
+    needs: version
     runs-on: windows-latest
     timeout-minutes: 60
     steps:
@@ -108,6 +120,7 @@ jobs:
           if-no-files-found: error
 
   linux:
+    needs: version
     # The oldest supported runner, so the packages link against an older glibc and run on more distros.
     runs-on: ubuntu-22.04
     timeout-minutes: 60
@@ -139,12 +152,29 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
-      # Builds with HELIXNOTES_INSTALL_TYPE=fork (no in-app updater) and without updater signing.
       # APPIMAGE_EXTRACT_AND_RUN lets linuxdeploy run without FUSE on the runner.
       - name: Build .deb and AppImage
+        if: "!startsWith(github.ref, 'refs/tags/fork-v')"
         env:
           APPIMAGE_EXTRACT_AND_RUN: "1"
         run: pnpm fork:build:linux
+
+      - name: Build .deb and signed AppImage
+        if: startsWith(github.ref, 'refs/tags/fork-v')
+        env:
+          APPIMAGE_EXTRACT_AND_RUN: "1"
+          HELIXNOTES_INSTALL_TYPE: fork-appimage
+          UPDATER_PUBLIC_KEY: ${{ vars.FORK_UPDATER_PUBLIC_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          : "${UPDATER_PUBLIC_KEY:?Set FORK_UPDATER_PUBLIC_KEY in GitHub Actions variables}"
+          : "${TAURI_SIGNING_PRIVATE_KEY:?Set TAURI_SIGNING_PRIVATE_KEY in GitHub Actions secrets}"
+          : "${TAURI_SIGNING_PRIVATE_KEY_PASSWORD:?Set TAURI_SIGNING_PRIVATE_KEY_PASSWORD in GitHub Actions secrets}"
+          endpoint="https://github.com/$GITHUB_REPOSITORY/releases/latest/download/latest.json"
+          config=$(jq -nc --arg key "$UPDATER_PUBLIC_KEY" --arg endpoint "$endpoint" \
+            '{bundle: {createUpdaterArtifacts: true}, plugins: {updater: {pubkey: $key, endpoints: [$endpoint]}}}')
+          pnpm tauri build --config src-tauri/tauri.fork.conf.json --config "$config" --bundles deb,appimage
 
       - name: Collect packages
         id: package
@@ -153,6 +183,9 @@ jobs:
           mkdir -p dist-linux
           cp src-tauri/target/release/bundle/deb/*.deb dist-linux/
           cp src-tauri/target/release/bundle/appimage/*.AppImage dist-linux/
+          if [[ "$GITHUB_REF" == refs/tags/fork-v* ]]; then
+            cp src-tauri/target/release/bundle/appimage/*.AppImage.sig dist-linux/
+          fi
           ls -l dist-linux
           echo "name=HelixNotes_${version}_linux_x64" >> "$GITHUB_OUTPUT"
 
@@ -162,15 +195,106 @@ jobs:
           path: dist-linux/*
           if-no-files-found: error
 
+  android:
+    if: startsWith(github.ref, 'refs/tags/fork-v')
+    needs: version
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          package-manager-cache: false
+
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - name: Install Android SDK and dependencies
+        run: |
+          sdkmanager 'platforms;android-36' 'build-tools;36.0.0' 'ndk;27.0.12077973'
+          echo "NDK_HOME=$ANDROID_HOME/ndk/27.0.12077973" >> "$GITHUB_ENV"
+          corepack enable
+          pnpm install --frozen-lockfile
+
+      - name: Build and verify signed APK
+        env:
+          FORK_ANDROID_KEYSTORE_BASE64: ${{ secrets.FORK_ANDROID_KEYSTORE_BASE64 }}
+          FORK_ANDROID_STORE_PASSWORD: ${{ secrets.FORK_ANDROID_STORE_PASSWORD }}
+          FORK_ANDROID_KEY_ALIAS: ${{ secrets.FORK_ANDROID_KEY_ALIAS }}
+          FORK_ANDROID_KEY_PASSWORD: ${{ secrets.FORK_ANDROID_KEY_PASSWORD }}
+          VERSION: ${{ needs.version.outputs.version }}
+          VERSION_CODE: ${{ needs.version.outputs.version_code }}
+        run: |
+          : "${FORK_ANDROID_KEYSTORE_BASE64:?Configure the existing APK signing keystore}"
+          : "${FORK_ANDROID_STORE_PASSWORD:?Configure the APK signing store password}"
+          : "${FORK_ANDROID_KEY_ALIAS:?Configure the APK signing key alias}"
+          : "${FORK_ANDROID_KEY_PASSWORD:?Configure the APK signing key password}"
+          export FORK_ANDROID_KEYSTORE
+          FORK_ANDROID_KEYSTORE=$(mktemp)
+          trap 'rm -f "$FORK_ANDROID_KEYSTORE"' EXIT
+          base64 --decode <<< "$FORK_ANDROID_KEYSTORE_BASE64" > "$FORK_ANDROID_KEYSTORE"
+          unset FORK_ANDROID_KEYSTORE_BASE64
+
+          config=$(jq -nc --argjson code "$VERSION_CODE" '{bundle: {android: {versionCode: $code}}}')
+          pnpm fork:build:android --config "$config"
+          shopt -s nullglob
+          apks=(src-tauri/gen/android/app/build/outputs/apk/universal/release/*.apk)
+          [[ "${#apks[@]}" -eq 1 ]]
+          apk="${apks[0]}"
+          build_tools="$ANDROID_HOME/build-tools/36.0.0"
+          certificate=$("$build_tools/apksigner" verify --print-certs "$apk")
+          # Existing fork-v1.3.8 APK signing certificate.
+          grep -Fxq 'Signer #1 certificate SHA-256 digest: b358dbe61790bc663600eed22229b9821467f9ae11087ab018b8d8b72ceb97af' <<< "$certificate"
+          package=$("$build_tools/aapt" dump badging "$apk")
+          grep -Fq "package: name='com.helixnotes.app' versionCode='$VERSION_CODE' versionName='$VERSION'" <<< "$package"
+          mkdir -p dist-android
+          cp "$apk" "dist-android/HelixNotes_${VERSION}_android_arm64.apk"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: android-arm64
+          path: dist-android/*.apk
+          if-no-files-found: error
+
   release:
     if: startsWith(github.ref, 'refs/tags/fork-v')
-    needs: [windows-portable, linux]
+    needs: [windows-portable, linux, android]
+    permissions:
+      contents: write
+    concurrency:
+      group: fork-release-publication
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v7
+
       - uses: actions/download-artifact@v8
         with:
           path: dist
           merge-multiple: true
+
+      - name: Verify the AppImage signature
+        env:
+          TAG: ${{ github.ref_name }}
+          UPDATER_PUBLIC_KEY: ${{ vars.FORK_UPDATER_PUBLIC_KEY }}
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y minisign
+          appimage="dist/HelixNotes_${TAG#fork-v}_amd64.AppImage"
+          base64 -d <<< "$UPDATER_PUBLIC_KEY" > "$RUNNER_TEMP/helixnotes-updater.pub"
+          base64 -d < "$appimage.sig" > "$RUNNER_TEMP/helixnotes-appimage.minisig"
+          minisign -Vm "$appimage" -p "$RUNNER_TEMP/helixnotes-updater.pub" -x "$RUNNER_TEMP/helixnotes-appimage.minisig"
 
       - name: Publish release
         env:
@@ -178,9 +302,17 @@ jobs:
           GH_REPO: ${{ github.repository }}
           TAG: ${{ github.ref_name }}
         run: |
-          ls -l dist
-          if gh release view "$TAG" > /dev/null 2>&1; then
-            gh release upload "$TAG" dist/* --clobber
-          else
-            gh release create "$TAG" dist/* --title "$TAG" --generate-notes --verify-tag
+          if draft=$(gh release view "$TAG" --json isDraft --jq .isDraft); then
+            if [[ "$draft" == false ]]; then
+              echo "$TAG is already published"
+              exit 0
+            fi
           fi
+          latest=$(gh release list --exclude-drafts --exclude-pre-releases --limit 100 \
+            --json isLatest,tagName --jq 'first(.[] | select(.isLatest) | .tagName) // ""')
+          node packaging/updater/fork-release.mjs manifest "$TAG" "$latest"
+          if [[ "$draft" != true ]]; then
+            gh release create "$TAG" --title "$TAG" --generate-notes --verify-tag --draft
+          fi
+          gh release upload "$TAG" dist/* --clobber
+          gh release edit "$TAG" --draft=false --latest

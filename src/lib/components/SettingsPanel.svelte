@@ -3217,7 +3217,11 @@
 								<p class="update-version">HelixNotes <strong>v{appVersion}</strong></p>
 							</div>
 
-							{#if isManagedInstall($installType)}
+							{#if $installType === 'fork-android'}
+								<a class="update-install-btn" href="https://github.com/joor0x/helixnotes-personal/releases/latest" target="_blank" rel="noopener">
+									{$ui("ui.download_from_website")}
+								</a>
+							{:else if isManagedInstall($installType)}
 							<div class="settings-section">
 								<h3>{$ui("ui.updates")}</h3>
 								<p class="setting-hint">{$ui("ui.helixnotes_was_installed_through_your_system_package_manager_w_669884")}</p>

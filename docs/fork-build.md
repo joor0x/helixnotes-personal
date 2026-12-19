@@ -9,13 +9,13 @@ Two upstream settings would interfere with a personal build:
 
 - **In-app updater.** `src-tauri/tauri.conf.json` points the updater at
   `helixnotes.com`. A fork build that checks it would offer the upstream release
-  and overwrite the fork's changes. The `fork:*` scripts build with
-  `HELIXNOTES_INSTALL_TYPE=fork`, which makes the app treat itself as a managed
-  install: no update check, no update UI.
+  and overwrite the fork's changes. Local Linux builds disable the in-app
+  updater, and Android fork builds link to the fork's GitHub Releases. Tagged
+  AppImages use the fork's own update manifest and signing key.
 - **Updater signing.** `bundle.createUpdaterArtifacts` requires upstream's
   private signing key (`TAURI_SIGNING_PRIVATE_KEY`), so `tauri build` fails
-  without it. `src-tauri/tauri.fork.conf.json` turns it off and is merged in via
-  `--config`.
+  without it. `src-tauri/tauri.fork.conf.json` disables generation of update
+  artifacts for local builds and is merged in via `--config`.
 
 Use the `fork:*` scripts below instead of plain `pnpm tauri build`.
 
@@ -99,7 +99,7 @@ builds `HelixNotes.exe` and uploads `HelixNotes_<version>_windows_x64_portable.z
 as a workflow artifact. Its Linux job does the same for the `.deb` and AppImage
 (built on Ubuntu 22.04, so they run on that release and newer). It runs on
 every push to `main`, on pull requests and on demand from the Actions tab. Pushing a `fork-v*` tag
-(for example `fork-v1.3.8`) also publishes the zip, `.deb` and AppImage in one GitHub release. Before
+also publishes the ZIP, `.deb`, signed AppImage and signed Android APK together. Before
 packaging, the workflow starts the exe on the runner and fails if it exits early,
 writes no webview data to `data\` or touches `%APPDATA%` / `%LOCALAPPDATA%`.
 
@@ -199,6 +199,13 @@ keyPassword=<password>
 adb install -r src-tauri/gen/android/app/build/outputs/apk/universal/release/app-universal-release.apk
 ```
 
+To get future releases on the phone, add `https://github.com/joor0x/helixnotes-personal`
+as a source in Obtainium. In that app's source settings, set **Trim version string
+with RegEx** to `\d+\.\d+\.\d+` so Obtainium compares the numeric release version
+with the installed APK version. [Obtainium version detection](https://wiki.obtainium.imranr.dev/app_tracking/#version-detection)
+Android can update an installed fork APK in place when the application ID and
+signing certificate match and the new `versionCode` is higher.
+
 ### Coexisting with the upstream app
 
 The fork keeps upstream's application ID, `com.helixnotes.app`. On Android, that means:
@@ -206,6 +213,31 @@ The fork keeps upstream's application ID, `com.helixnotes.app`. On Android, that
 - It cannot be installed next to the official HelixNotes APK.
 - Installing over the official app fails with a signature mismatch; uninstall it first
   (this deletes its app-private data, though vaults in shared storage stay).
+
+## GitHub Actions release signing
+
+Generate a dedicated, password-protected AppImage updater key once with
+`pnpm tauri signer generate -w /path/outside/the/repo/helixnotes-updater.key`.
+Back up the private key and password. Keep using the same key so existing
+AppImages can verify updates.
+
+Configure these repository-level GitHub Actions variables and secrets.
+
+| Name | Kind | Value |
+|---|---|---|
+| `FORK_UPDATER_PUBLIC_KEY` | Variable | Contents of `helixnotes-updater.key.pub`. |
+| `TAURI_SIGNING_PRIVATE_KEY` | Secret | Contents of `helixnotes-updater.key`. |
+| `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` | Secret | Updater key password. |
+| `FORK_ANDROID_KEYSTORE_BASE64` | Secret | Existing Android keystore encoded with `base64 -w0`. |
+| `FORK_ANDROID_STORE_PASSWORD` | Secret | Existing keystore password. |
+| `FORK_ANDROID_KEY_ALIAS` | Secret | Existing signing key alias. |
+| `FORK_ANDROID_KEY_PASSWORD` | Secret | Existing signing key password. |
+
+The workflow verifies the APK against the certificate of the published
+`fork-v1.3.8` APK. It derives Android's `versionCode` as
+`MAJOR × 1,000,000 + MINOR × 1,000 + PATCH`, matching the previous APK.
+After the first signed AppImage is published, replace the old AppImage once
+with that release. Subsequent updates appear in **Settings → Updates**.
 
 ## Checks before building
 

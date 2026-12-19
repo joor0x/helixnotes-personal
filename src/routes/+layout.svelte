@@ -3,7 +3,7 @@
 	import { listen } from '@tauri-apps/api/event';
 	import { applyLanguage, locale, normalizeLanguage, type Language } from '$lib/i18n';
 	import '../app.css';
-	import { resolvedTheme, appConfig, activeNotePath, installType, platformIsMobile, checkForUpdate, checkForUpdateMobile, isManagedInstall, customThemes } from '$lib/stores/app';
+	import { resolvedTheme, appConfig, activeNotePath, installType, platformIsMobile, checkForUpdate, isManagedInstall, customThemes } from '$lib/stores/app';
 	import { openFile, openUrl, getInstallType, isMobilePlatform } from '$lib/api';
 	import { get } from 'svelte/store';
 	import { darkThemes, isMobile, isAndroid } from '$lib/platform';
@@ -125,8 +125,10 @@
 		// Authoritative platform from the backend (compile-time), overriding the UA guess. (#63)
 		isMobilePlatform().then((m) => platformIsMobile.set(m)).catch(() => {});
 		if (isMobile) {
-			installType.set('android');
-			// Android updates come from the F-droid repo / Obtainium, so no in-app update check.
+			installType.set('mobile');
+			getInstallType().then((type) => {
+				installType.set(type === 'fork-android' ? type : 'android');
+			}).catch(() => {});
 		} else {
 			getInstallType().then(t => {
 				installType.set(t);

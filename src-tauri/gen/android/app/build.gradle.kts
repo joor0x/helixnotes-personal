@@ -20,17 +20,22 @@ val keystoreProperties = Properties().apply {
     }
 }
 
+val releaseKeystore = providers.environmentVariable("FORK_ANDROID_KEYSTORE").orNull
+fun releaseSigningValue(property: String, environmentVariable: String): String =
+    if (releaseKeystore != null) providers.environmentVariable(environmentVariable).get()
+    else keystoreProperties.getProperty(property)
+
 android {
     compileSdk = 36
     namespace = "com.helixnotes.app"
 
-    if (keystoreProperties.containsKey("storeFile")) {
+    if (releaseKeystore != null || keystoreProperties.containsKey("storeFile")) {
         signingConfigs {
             create("release") {
-                storeFile = file(keystoreProperties["storeFile"] as String)
-                storePassword = keystoreProperties["storePassword"] as String
-                keyAlias = keystoreProperties["keyAlias"] as String
-                keyPassword = keystoreProperties["keyPassword"] as String
+                storeFile = file(releaseKeystore ?: keystoreProperties.getProperty("storeFile"))
+                storePassword = releaseSigningValue("storePassword", "FORK_ANDROID_STORE_PASSWORD")
+                keyAlias = releaseSigningValue("keyAlias", "FORK_ANDROID_KEY_ALIAS")
+                keyPassword = releaseSigningValue("keyPassword", "FORK_ANDROID_KEY_PASSWORD")
             }
         }
     }
