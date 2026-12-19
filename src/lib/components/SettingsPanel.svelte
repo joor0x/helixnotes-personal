@@ -2751,6 +2751,9 @@
 						{#await import('./McpSettings.svelte') then { default: McpSettings }}
 							<div class="settings-section"><McpSettings /></div>
 						{/await}
+						{#await import('./GoogleCalendarSettings.svelte') then { default: GoogleCalendarSettings }}
+							<div class="settings-section"><GoogleCalendarSettings /></div>
+						{/await}
 					{:else if activeTab === 'ai'}
 						<div class="tab-content">
 							<div class="settings-section">

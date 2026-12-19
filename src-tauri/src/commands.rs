@@ -3855,7 +3855,7 @@ fn open_path_with_system(path: &Path) -> Result<(), String> {
     tauri_plugin_opener::open_path(path, None::<&str>).map_err(|error| error.to_string())
 }
 
-fn open_url_with_system(url: &str) -> Result<(), String> {
+pub(crate) fn open_url_with_system(url: &str) -> Result<(), String> {
     #[cfg(target_os = "linux")]
     return open_linux(std::ffi::OsStr::new(url));
 
@@ -5379,7 +5379,7 @@ fn migrate_global_sync_to_vault(config: &mut AppConfig) -> bool {
 /// Writes an owner-only file by replacing it in one step: the data goes to a temporary file in the
 /// same folder, is flushed to disk and then renamed over the target. A crash or a full disk during
 /// the write leaves the previous file intact instead of an empty or half-written one.
-fn write_private_file(path: &std::path::Path, data: &[u8]) -> Result<(), String> {
+pub(crate) fn write_private_file(path: &std::path::Path, data: &[u8]) -> Result<(), String> {
     use std::io::Write;
 
     let folder = path.parent().ok_or("File has no parent directory")?;

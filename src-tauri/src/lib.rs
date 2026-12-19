@@ -3,6 +3,8 @@ mod asset_scope;
 mod backup;
 mod commands;
 mod external_assets;
+#[cfg(desktop)]
+mod gcal;
 mod git_sync;
 mod habits;
 mod history;
@@ -108,6 +110,7 @@ pub fn run() {
             {
                 app.handle().plugin(tauri_plugin_notification::init())?;
                 reminders::spawn_scheduler(app.handle().clone());
+                gcal::spawn_scheduler(app.handle().clone());
             }
             #[cfg(target_os = "ios")]
             app.handle().plugin(tauri_plugin_ios_vault_access::init())?;
@@ -321,6 +324,16 @@ pub fn run() {
             task_inbox::set_tasks_inbox,
             task_inbox::ensure_tasks_inbox,
             task_inbox::append_note_task,
+            #[cfg(desktop)]
+            gcal::gcal_status,
+            #[cfg(desktop)]
+            gcal::gcal_set_settings,
+            #[cfg(desktop)]
+            gcal::gcal_connect,
+            #[cfg(desktop)]
+            gcal::gcal_disconnect,
+            #[cfg(desktop)]
+            gcal::gcal_sync_now,
             organize::organize_plan,
             organize::organize_cancel,
             commands::get_git_info,

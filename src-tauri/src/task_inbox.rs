@@ -99,6 +99,38 @@ pub async fn ensure_tasks_inbox(
     Ok(path)
 }
 
+/// Add open tasks at the end of the active vault's task inbox, creating the note when needed.
+#[cfg(desktop)]
+pub(crate) async fn append_inbox_tasks(
+    state: &AppState,
+    vault_path: &str,
+    texts: &[String],
+) -> Result<(), String> {
+    let search = state.vault_snapshot(vault_path)?;
+    let inbox = {
+        let config = state.config.lock().map_err(|e| e.to_string())?;
+        crate::commands::active_vault_config(&config)?
+            .tasks_inbox
+            .clone()
+            .and_then(|note| normalize_inbox(&note))
+            .unwrap_or_else(|| DEFAULT_INBOX.to_string())
+    };
+    let _write_guard = state.note_save.lock().await;
+    let path = ensure_inbox(vault_path, &inbox)?;
+    let NoteContent {
+        meta,
+        content: mut body,
+        raw,
+        ..
+    } = operations::read_vault_note(vault_path, &path)?;
+    for text in texts {
+        body = append_task(&body, text)?;
+    }
+    operations::save_note(vault_path, &path, &meta, &body, &raw)?;
+    crate::commands::index_note_bg(search, &path);
+    Ok(())
+}
+
 /// Add an open task as the last line of a note.
 #[tauri::command]
 pub async fn append_note_task(
