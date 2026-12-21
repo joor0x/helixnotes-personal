@@ -14,6 +14,7 @@
 	import { REPEAT_PRESETS, repeatLabel, repeatLabelsFrom } from '$lib/utils/task-recurrence';
 	import { buildAgenda, daysBetween } from '$lib/utils/task-agenda';
 	import { parseQuickTask } from '$lib/utils/task-quick-add';
+	import { keepInView } from '$lib/utils/keep-in-view';
 	import { matchesTaskDueFilter, formatLocalTime, taskDueKey, isTaskOverdue, matchesTaskTag, collectTaskTags, composeDue, type TaskDueFilter } from '$lib/utils/task-filter';
 
 	let { onOpenTask = (_t: TaskItem) => {}, onToggleTask = async (_t: TaskItem) => {}, onSetTaskPriority = async (_t: TaskItem, _p: string | null) => {}, onSetTaskDue = async (_t: TaskItem, _d: string | null) => {}, onSetTaskRemind = async (_t: TaskItem, _r: string | null) => {}, onSetTaskRepeat = async (_t: TaskItem, _r: string | null) => {}, onAddTask = async (_text: string): Promise<string | null> => null }: {
@@ -454,7 +455,7 @@
 		{#if dueMenuFor === rowKey(t)}
 			<!-- svelte-ignore a11y_click_events_have_key_events -->
 			<!-- svelte-ignore a11y_no_static_element_interactions -->
-			<div class="due-menu" onclick={(e) => e.stopPropagation()}>
+			<div use:keepInView class="due-menu" onclick={(e) => e.stopPropagation()}>
 				<DateSelect class="due-input-time" autofocus label={$ui("ui.set_due_date")} bind:value={dueDraft.date} />
 				<TimeSelect class="due-input-time" allowEmpty label={$ui("tasks.dueTime")} title={$ui("tasks.dueTimeHint")} bind:value={dueDraft.time} />
 				<div class="due-actions">
@@ -524,7 +525,7 @@
 							onclick={(e) => { e.stopPropagation(); dueMenuFor = null; remindMenuFor = null; repeatMenuFor = null; prioMenuFor = prioMenuFor === rowKey(t) ? null : rowKey(t); }}
 						>{t.priority ?? '!'}</button>
 						{#if prioMenuFor === rowKey(t)}
-							<div class="prio-menu" role="menu">
+							<div use:keepInView class="prio-menu" role="menu">
 								<button class="prio-opt prio-high" onclick={(e) => { e.stopPropagation(); choosePriority(t, 'high'); }}>{$ui("ui.high")}</button>
 								<button class="prio-opt prio-med" onclick={(e) => { e.stopPropagation(); choosePriority(t, 'med'); }}>{$ui("ui.med")}</button>
 								<button class="prio-opt prio-low" onclick={(e) => { e.stopPropagation(); choosePriority(t, 'low'); }}>{$ui("ui.low")}</button>
@@ -557,7 +558,7 @@
 						{#if remindMenuFor === rowKey(t)}
 							<!-- svelte-ignore a11y_click_events_have_key_events -->
 							<!-- svelte-ignore a11y_no_static_element_interactions -->
-							<div class="due-menu remind-menu" onclick={(e) => e.stopPropagation()}>
+							<div use:keepInView class="due-menu remind-menu" onclick={(e) => e.stopPropagation()}>
 								<DateSelect class="due-input-time" autofocus label={$ui("tasks.setReminder")} bind:value={remindDraft.date} />
 								<TimeSelect class="due-input-time" label={$ui("tasks.setReminder")} bind:value={remindDraft.time} />
 								<div class="due-actions">
@@ -581,7 +582,7 @@
 						{#if repeatMenuFor === rowKey(t)}
 							<!-- svelte-ignore a11y_click_events_have_key_events -->
 							<!-- svelte-ignore a11y_no_static_element_interactions -->
-							<div class="prio-menu repeat-menu" role="menu" tabindex="-1" onclick={(e) => e.stopPropagation()}>
+							<div use:keepInView class="prio-menu repeat-menu" role="menu" tabindex="-1" onclick={(e) => e.stopPropagation()}>
 								{#each REPEAT_PRESETS as preset}
 									<button class="prio-opt" class:active={t.repeat === preset} onclick={() => chooseRepeat(t, preset)}>{repeatLabel(preset, repeatLabels)}</button>
 								{/each}

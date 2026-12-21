@@ -80,3 +80,33 @@ for (const platform of platforms) {
 		expect(overflowAfter).toBeLessThanOrEqual(0);
 	});
 }
+
+test('list menus stay inside a narrow pane', async ({ page }) => {
+	await page.setViewportSize({ width: 300, height: 700 });
+	await page.goto('/?fixture=tasks');
+	await page.getByRole('button', { name: 'List', exact: true }).click();
+	const inPane = async (selector: string) => {
+		const box = (await page.locator(selector).boundingBox())!;
+		expect(box.x).toBeGreaterThanOrEqual(0);
+		expect(box.y).toBeGreaterThanOrEqual(0);
+		expect(box.x + box.width).toBeLessThanOrEqual(300);
+		expect(box.y + box.height).toBeLessThanOrEqual(700);
+	};
+
+	// "!" sets the priority; the date is behind the "due" chip.
+	const row = page.locator('.task-row', { hasText: 'Someday maybe' });
+	await row.getByRole('button', { name: 'Set priority' }).click();
+	await inPane('.prio-menu');
+	await page.getByRole('button', { name: 'Close menu' }).click({ position: { x: 5, y: 5 } });
+
+	// The last row has no room below or to the right for the calendar.
+	await row.getByRole('button', { name: 'Set due date' }).click();
+	await inPane('.due-menu');
+	await row.locator('.date-select .field').click();
+	await inPane('.calendar');
+	// Focusing a day must not scroll the list sideways.
+	expect(await page.evaluate(() => document.querySelector('.tasks-view')!.scrollLeft + document.querySelector('.tasks-list')!.scrollLeft)).toBe(0);
+	await page.locator('.calendar .today-btn').click();
+	await expect(page.locator('.calendar')).toHaveCount(0);
+	await expect(row.getByRole('button', { name: 'Save' })).toBeEnabled();
+});

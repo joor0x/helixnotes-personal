@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { onMount, tick, untrack } from 'svelte';
 	import { locale } from '$lib/i18n';
+	import { keepInView } from '$lib/utils/keep-in-view';
 
 	// Date picker drawn in the DOM. The native `type="date"` calendar is a GTK
 	// popover in WebKitGTK (Linux): unthemed, and it stays open after a day is
@@ -130,6 +131,7 @@
 		<!-- svelte-ignore a11y_no_static_element_interactions -->
 		<div
 			class="calendar"
+			use:keepInView
 			role="dialog"
 			aria-label={label}
 			tabindex="-1"
